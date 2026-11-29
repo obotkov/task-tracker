@@ -107,11 +107,16 @@ app.get('/api/me', requireAuth, (req, res) => {
 
 const THEMES = ['paper', 'classic'];
 
+const MODES = ['system', 'light', 'dark'];
+
+// Appearance: theme (design) and/or mode (light / dark / follow the system)
 app.put('/api/me/theme', requireAuth, (req, res) => {
-  const theme = String(req.body.theme ?? '');
+  const theme = req.body.theme ?? req.user.theme;
+  const mode = req.body.mode ?? req.user.mode;
   if (!THEMES.includes(theme)) return bad(res, 'Неизвестная тема');
-  db.prepare('UPDATE users SET theme = ? WHERE id = ?').run(theme, req.user.id);
-  res.json({ ok: true, theme });
+  if (!MODES.includes(mode)) return bad(res, 'Неизвестный режим');
+  db.prepare('UPDATE users SET theme = ?, mode = ? WHERE id = ?').run(theme, mode, req.user.id);
+  res.json({ ok: true, theme, mode });
 });
 
 app.post('/api/password', requireAuth, (req, res) => {

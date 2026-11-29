@@ -32,6 +32,9 @@ const ICONS = {
   eye: '<path d="M2.062 12.348a1 1 0 0 1 0-.696 10.75 10.75 0 0 1 19.876 0 1 1 0 0 1 0 .696 10.75 10.75 0 0 1-19.876 0"/><circle cx="12" cy="12" r="3"/>',
   download: '<path d="M12 15V3"/><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><path d="m7 10 5 5 5-5"/>',
   restore: '<path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/>',
+  sun: '<circle cx="12" cy="12" r="4"/><path d="M12 2v2"/><path d="M12 20v2"/><path d="m4.93 4.93 1.41 1.41"/><path d="m17.66 17.66 1.41 1.41"/><path d="M2 12h2"/><path d="M20 12h2"/><path d="m6.34 17.66-1.41 1.41"/><path d="m19.07 4.93-1.41 1.41"/>',
+  moon: '<path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"/>',
+  monitor: '<rect width="20" height="14" x="2" y="3" rx="2"/><path d="M8 21h8"/><path d="M12 17v4"/>',
   upload: '<path d="M12 3v12"/><path d="m17 8-5-5-5 5"/><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/>',
 };
 
@@ -157,12 +160,35 @@ const THEMES = [
   { id: 'classic', name: 'Классика', hint: 'Строгий монохром' },
 ];
 
-function applyTheme(theme) {
-  if (!THEMES.some((t) => t.id === theme)) theme = 'paper';
-  document.documentElement.dataset.theme = theme;
-  try { localStorage.setItem('tt_theme', theme); } catch {}
+const MODES = [
+  { id: 'light', name: 'Светлая' },
+  { id: 'dark', name: 'Тёмная' },
+  { id: 'system', name: 'Как в системе' },
+];
+
+const darkQuery = window.matchMedia('(prefers-color-scheme: dark)');
+let currentMode = (() => { try { return localStorage.getItem('tt_mode') || 'system'; } catch { return 'system'; } })();
+
+function syncMode() {
+  const dark = currentMode === 'dark' || (currentMode === 'system' && darkQuery.matches);
+  document.documentElement.dataset.mode = dark ? 'dark' : 'light';
   const color = getComputedStyle(document.documentElement).getPropertyValue('--theme-color').trim();
   document.querySelector('meta[name="theme-color"]')?.setAttribute('content', color);
+}
+
+// Follow the OS switching between light and dark while the page is open
+darkQuery.addEventListener('change', () => { if (currentMode === 'system') syncMode(); });
+
+function applyTheme(theme, mode = currentMode) {
+  if (!THEMES.some((t) => t.id === theme)) theme = 'paper';
+  if (!MODES.some((m) => m.id === mode)) mode = 'system';
+  currentMode = mode;
+  document.documentElement.dataset.theme = theme;
+  try {
+    localStorage.setItem('tt_theme', theme);
+    localStorage.setItem('tt_mode', mode);
+  } catch {}
+  syncMode();
 }
 
 // ---------- board colors ----------
@@ -340,7 +366,7 @@ async function loadMe() {
     const me = await api('GET', '/api/me');
     state.user = me.user;
     state.passkeys = me.passkeys;
-    applyTheme(me.user.theme);
+    applyTheme(me.user.theme, me.user.mode);
   } catch {
     state.user = null;
   }
@@ -1335,30 +1361,41 @@ function renderSettings() {
   document.title = 'Настройки — Task Tracker';
 
   const themeSection = h('section', { class: 'card' });
+  const MODE_ICONS = { light: 'sun', dark: 'moon', system: 'monitor' };
+  const saveAppearance = async (patch) => {
+    const previous = { theme: state.user.theme, mode: state.user.mode };
+    Object.assign(state.user, patch);
+    applyTheme(state.user.theme, state.user.mode);
+    drawThemes();
+    try {
+      await api('PUT', '/api/me/theme', patch);
+    } catch (err) {
+      Object.assign(state.user, previous);
+      applyTheme(previous.theme, previous.mode);
+      drawThemes();
+      fail(err);
+    }
+  };
+
   const drawThemes = () => {
     const current = state.user.theme || 'paper';
+    const mode = state.user.mode || 'system';
+    const modeSwitch = h('div', { class: 'segmented', role: 'radiogroup', 'aria-label': 'Светлая или тёмная тема' },
+      MODES.map((m) => h('button', {
+        class: 'segment', role: 'radio', 'aria-checked': String(m.id === mode),
+        onclick: () => { if (m.id !== mode) saveAppearance({ mode: m.id }); },
+      }, icon(MODE_ICONS[m.id]), m.name)));
     themeSection.replaceChildren(
       h('div', { class: 'section-head' },
-        h('div', {}, h('h2', { class: 'subheading' }, 'Оформление'), h('p', {}, 'Тема применяется ко всему трекеру и сохраняется в вашем профиле.'))),
+        h('div', {}, h('h2', { class: 'subheading' }, 'Оформление'), h('p', {}, 'Тема и режим применяются ко всему трекеру и сохраняются в вашем профиле.'))),
       h('div', { class: 'section-body' },
+        h('div', { class: 'mode-row' },
+          h('span', { class: 'mode-label' }, 'Режим'),
+          modeSwitch),
         h('div', { class: 'theme-options', role: 'radiogroup', 'aria-label': 'Тема оформления' },
           THEMES.map((t) => h('button', {
             class: 'theme-option', role: 'radio', 'aria-checked': String(t.id === current),
-            onclick: async () => {
-              if (t.id === current) return;
-              const previous = current;
-              state.user.theme = t.id;
-              applyTheme(t.id);
-              drawThemes();
-              try {
-                await api('PUT', '/api/me/theme', { theme: t.id });
-              } catch (err) {
-                state.user.theme = previous;
-                applyTheme(previous);
-                drawThemes();
-                fail(err);
-              }
-            },
+            onclick: () => { if (t.id !== current) saveAppearance({ theme: t.id }); },
           },
           h('div', { class: 'theme-preview', 'data-theme': t.id },
             h('div', { class: 'pv-title' }, h('i'), 'Доска'),
