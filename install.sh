@@ -77,7 +77,7 @@ else
 fi
 
 step "Устанавливаю зависимости"
-(cd "$APP_DIR" && npm ci --omit=dev --no-audit --no-fund --loglevel=error)
+(cd "$APP_DIR" && npm ci --omit=dev --no-audit --no-fund --no-update-notifier --loglevel=error)
 
 mkdir -p "$DATA_DIR/uploads"
 chown -R "$APP_USER:$APP_USER" "$DATA_DIR"
@@ -198,11 +198,16 @@ curl -fsS "http://127.0.0.1:${APP_PORT}/api/health" >/dev/null 2>&1 || die "пр
 
 if [ -z "${NO_HTTPS:-}" ]; then
   printf 'Жду выпуска HTTPS-сертификата'
+  HTTPS_OK=""
   for _ in $(seq 1 45); do
-    curl -fsS --max-time 5 "${ORIGIN}/api/health" >/dev/null 2>&1 && break
+    if curl -fsS --max-time 5 "${ORIGIN}/api/health" >/dev/null 2>&1; then HTTPS_OK=1; break; fi
     printf '.'; sleep 2
   done
   echo
+  if [ -z "$HTTPS_OK" ]; then
+    echo "Сертификат ещё не готов. Проверьте, что ${DOMAIN} указывает на этот сервер и порты 80/443 открыты."
+    echo "Логи Caddy: journalctl -u caddy -n 50"
+  fi
 fi
 
 echo
