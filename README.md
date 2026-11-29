@@ -11,33 +11,23 @@
 
 ## Установка одной командой
 
-На чистом сервере с Debian 12+ или Ubuntu 22.04+:
+Перед установкой направьте A-запись домена (например, `tasks.example.com`) на IP сервера. Затем на сервере с Debian 12+ или Ubuntu 22.04+:
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/obotkov/task-tracker/main/install.sh | sudo bash
 ```
 
-Скрипт установит Node.js, Caddy, настроит systemd-сервис и HTTPS, создаст администратора и выведет адрес, логин и пароль. Данные для входа также сохраняются в `/root/task-tracker-credentials.txt`.
+Первым шагом скрипт спросит домен трекера. Потом он установит Node.js, Caddy, настроит systemd-сервис и HTTPS-сертификат для этого домена, создаст администратора и выведет адрес, логин и пароль. Данные для входа также сохраняются в `/root/task-tracker-credentials.txt`.
 
-Без своего домена трекер будет доступен по адресу вида `https://203-0-113-10.sslip.io` — это бесплатный wildcard-DNS, указывающий на IP сервера, поэтому HTTPS и passkey работают сразу.
-
-### Свой домен
-
-Направьте A-запись домена на сервер и укажите его при установке:
-
-```bash
-curl -fsSL https://raw.githubusercontent.com/obotkov/task-tracker/main/install.sh | sudo DOMAIN=tasks.example.com bash
-```
+Домен запоминается: обновления и повторные запуски скрипта всегда работают с ним и больше его не спрашивают. Сменить домен можно только явно — командой `sudo task-tracker change-domain`.
 
 ### Параметры
 
-| Переменная   | По умолчанию       | Описание |
-|--------------|--------------------|----------|
-| `DOMAIN`     | `<ip>.sslip.io`    | Домен трекера |
-| `ADMIN_USER` | `admin`            | Логин первого пользователя |
-| `APP_PORT`   | `3000`             | Внутренний порт приложения |
-| `NO_HTTPS`   | —                  | `1` — без Caddy, по HTTP на `APP_PORT` (passkey работать не будут) |
-| `BRANCH`     | `main`             | Ветка репозитория |
+| Переменная   | По умолчанию | Описание |
+|--------------|--------------|----------|
+| `ADMIN_USER` | `admin`      | Логин первого пользователя |
+| `APP_PORT`   | `3000`       | Внутренний порт приложения |
+| `BRANCH`     | `main`       | Ветка репозитория |
 
 Порты 80 и 443 должны быть открыты — они нужны Caddy для выпуска сертификата.
 
@@ -50,7 +40,8 @@ curl -fsSL https://raw.githubusercontent.com/obotkov/task-tracker/main/install.s
 ## Управление
 
 ```bash
-sudo task-tracker update                 # обновить до последней версии (данные сохраняются)
+sudo task-tracker update                 # обновить до последней версии (данные и домен сохраняются)
+sudo task-tracker change-domain          # перенести трекер на другой домен
 sudo task-tracker reset-password admin   # выдать новый пароль
 sudo task-tracker add-user anna          # добавить пользователя
 sudo task-tracker logs                   # логи
