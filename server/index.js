@@ -399,6 +399,10 @@ app.use('/api', (req, res) => notFound(res));
 app.use('/uploads', requireAuth, express.static(config.uploadsDir, { maxAge: '30d', immutable: true, fallthrough: false }));
 app.get('/vendor/webauthn.js', (req, res) =>
   res.sendFile(path.join(config.root, 'node_modules/@simplewebauthn/browser/dist/bundle/index.umd.min.js')));
+app.get('/vendor/marked.js', (req, res) =>
+  res.sendFile(path.join(config.root, 'node_modules/marked/lib/marked.umd.js')));
+app.get('/vendor/purify.js', (req, res) =>
+  res.sendFile(path.join(config.root, 'node_modules/dompurify/dist/purify.min.js')));
 app.use(express.static(path.join(config.root, 'public'), { index: 'index.html' }));
 app.get('/{*splat}', (req, res) => res.sendFile(path.join(config.root, 'public/index.html')));
 

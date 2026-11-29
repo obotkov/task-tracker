@@ -19,6 +19,17 @@ const ICONS = {
   text: '<path d="M15 18H3"/><path d="M17 6H3"/><path d="M21 12H3"/>',
   check: '<path d="M20 6 9 17l-5-5"/>',
   palette: '<circle cx="13.5" cy="6.5" r=".5" fill="currentColor"/><circle cx="17.5" cy="10.5" r=".5" fill="currentColor"/><circle cx="8.5" cy="7.5" r=".5" fill="currentColor"/><circle cx="6.5" cy="12.5" r=".5" fill="currentColor"/><path d="M12 2C6.5 2 2 6.5 2 12s4.5 10 10 10c.926 0 1.648-.746 1.648-1.688 0-.437-.18-.835-.437-1.125-.29-.289-.438-.652-.438-1.125a1.64 1.64 0 0 1 1.668-1.668h1.996c3.051 0 5.555-2.503 5.555-5.554C21.965 6.012 17.461 2 12 2z"/>',
+  bold: '<path d="M6 12h9a4 4 0 0 1 0 8H7a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1h7a4 4 0 0 1 0 8"/>',
+  italic: '<path d="M19 4h-9"/><path d="M14 20H5"/><path d="M15 4 9 20"/>',
+  strike: '<path d="M16 4H9a3 3 0 0 0-2.83 4"/><path d="M14 12a4 4 0 0 1 0 8H6"/><path d="M4 12h16"/>',
+  heading: '<path d="M6 12h12"/><path d="M6 20V4"/><path d="M18 20V4"/>',
+  list: '<path d="M3 12h.01"/><path d="M3 18h.01"/><path d="M3 6h.01"/><path d="M8 12h13"/><path d="M8 18h13"/><path d="M8 6h13"/>',
+  listOrdered: '<path d="M10 12h11"/><path d="M10 18h11"/><path d="M10 6h11"/><path d="M4 10h2"/><path d="M4 6h1v4"/><path d="M6 18H4c0-1 2-2 2-3s-1-1.5-2-1"/>',
+  checklist: '<rect width="18" height="18" x="3" y="3" rx="2"/><path d="m9 12 2 2 4-4"/>',
+  quote: '<path d="M17 6H3"/><path d="M21 12H8"/><path d="M21 18H8"/><path d="M3 12v6"/>',
+  code: '<path d="m16 18 6-6-6-6"/><path d="m8 6-6 6 6 6"/>',
+  link: '<path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/>',
+  eye: '<path d="M2.062 12.348a1 1 0 0 1 0-.696 10.75 10.75 0 0 1 19.876 0 1 1 0 0 1 0 .696 10.75 10.75 0 0 1-19.876 0"/><circle cx="12" cy="12" r="3"/>',
   upload: '<path d="M12 3v12"/><path d="m17 8-5-5-5 5"/><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/>',
 };
 
@@ -737,10 +748,19 @@ function drawTask(card) {
     card.cover && h('img', { class: 'task-cover', src: coverUrl(card.cover), alt: '', loading: 'lazy', draggable: false }),
     h('div', { class: 'task-body' },
       h('div', { class: 'task-title' }, card.title),
-      card.description && h('div', { class: 'task-meta', title: 'Есть описание' }, icon('text'))));
+      taskMeta(card)));
   el.addEventListener('keydown', (e) => { if (e.key === 'Enter') openCard(card.id); });
   enableDrag(el, card);
   return el;
+}
+
+function taskMeta(card) {
+  if (!card.description) return null;
+  const progress = taskProgress(card.description);
+  return h('div', { class: 'task-meta' },
+    h('span', { title: 'Есть описание' }, icon('text')),
+    progress && h('span', { class: `task-progress${progress.done === progress.total ? ' done' : ''}`, title: 'Чек-лист' },
+      icon('checklist'), `${progress.done}/${progress.total}`));
 }
 
 function drawNewColumn() {
@@ -907,6 +927,238 @@ function enableDrag(el, card) {
   });
 }
 
+// ---------- markdown ----------
+
+if (window.DOMPurify) {
+  window.DOMPurify.addHook('afterSanitizeAttributes', (node) => {
+    if (node.tagName === 'A') {
+      node.setAttribute('target', '_blank');
+      node.setAttribute('rel', 'noopener noreferrer');
+    }
+  });
+}
+
+function renderMarkdown(src) {
+  if (!window.marked || !window.DOMPurify) return h('div', { class: 'markdown plain' }, src);
+  const html = window.marked.parse(src, { gfm: true, breaks: true, async: false });
+  const el = h('div', { class: 'markdown' });
+  el.innerHTML = window.DOMPurify.sanitize(html, { ADD_ATTR: ['target'] });
+  return el;
+}
+
+const TASK_RE = /^(\s*(?:[-*+]|\d+[.)])\s+)\[([ xX])\]/;
+
+// Task-list lines outside fenced code blocks, in the order marked renders them
+function taskLines(src) {
+  const lines = src.split('\n');
+  const found = [];
+  let fence = false;
+  lines.forEach((line, i) => {
+    if (/^\s*(```|~~~)/.test(line)) fence = !fence;
+    else if (!fence && TASK_RE.test(line)) found.push(i);
+  });
+  return { lines, found };
+}
+
+function taskProgress(src) {
+  if (!src) return null;
+  const { lines, found } = taskLines(src);
+  if (!found.length) return null;
+  const done = found.filter((i) => /\[[xX]\]/.test(lines[i].match(TASK_RE)[0])).length;
+  return { done, total: found.length };
+}
+
+function toggleTask(src, index) {
+  const { lines, found } = taskLines(src);
+  const i = found[index];
+  if (i === undefined) return src;
+  lines[i] = lines[i].replace(TASK_RE, (m, pre, mark) => `${pre}[${mark === ' ' ? 'x' : ' '}]`);
+  return lines.join('\n');
+}
+
+// Insert text into a textarea keeping the browser's undo history where possible
+function insertText(ta, text, selStart, selEnd) {
+  ta.focus();
+  const start = ta.selectionStart;
+  if (!document.execCommand('insertText', false, text)) ta.setRangeText(text, ta.selectionStart, ta.selectionEnd, 'end');
+  // Set the caret explicitly: Chrome misplaces it after inserting next to a trailing newline
+  if (selStart !== undefined) ta.setSelectionRange(selStart, selEnd ?? selStart);
+  else ta.setSelectionRange(start + text.length, start + text.length);
+  ta.dispatchEvent(new Event('input'));
+}
+
+const mdActions = {
+  wrap(ta, before, after = before, placeholder = 'текст') {
+    const { selectionStart: s, selectionEnd: e, value } = ta;
+    const sel = value.slice(s, e) || placeholder;
+    insertText(ta, before + sel + after, s + before.length, s + before.length + sel.length);
+  },
+  lines(ta, makePrefix, matcher) {
+    const { value } = ta;
+    const start = value.lastIndexOf('\n', ta.selectionStart - 1) + 1;
+    let end = value.indexOf('\n', ta.selectionEnd);
+    if (end === -1) end = value.length;
+    ta.setSelectionRange(start, end);
+    const lines = value.slice(start, end).split('\n');
+    const all = lines.every((l) => matcher.test(l));
+    const out = lines.map((l, i) => (all ? l.replace(matcher, '') : makePrefix(i) + l.replace(/^(\s*)([-*+]\s+(\[[ xX]\]\s+)?|\d+[.)]\s+|>\s?|#{1,6}\s+)/, '$1'))).join('\n');
+    insertText(ta, out, start, start + out.length);
+  },
+  link(ta) {
+    const { selectionStart: s, selectionEnd: e, value } = ta;
+    const sel = value.slice(s, e) || 'ссылка';
+    const text = `[${sel}](https://)`;
+    const urlStart = s + sel.length + 3;
+    insertText(ta, text, urlStart, urlStart + 8);
+  },
+  code(ta) {
+    const { selectionStart: s, selectionEnd: e, value } = ta;
+    const sel = value.slice(s, e);
+    if (sel.includes('\n')) insertText(ta, `\n\`\`\`\n${sel}\n\`\`\`\n`, s + 5, s + 5 + sel.length);
+    else mdActions.wrap(ta, '`', '`', 'код');
+  },
+};
+
+const MD_TOOLS = [
+  { icon: 'bold', title: 'Жирный (⌘B)', run: (ta) => mdActions.wrap(ta, '**') },
+  { icon: 'italic', title: 'Курсив (⌘I)', run: (ta) => mdActions.wrap(ta, '_') },
+  { icon: 'strike', title: 'Зачёркнутый', run: (ta) => mdActions.wrap(ta, '~~') },
+  { icon: 'heading', title: 'Заголовок', run: (ta) => mdActions.lines(ta, () => '### ', /^#{1,6}\s+/) },
+  null,
+  { icon: 'list', title: 'Список', run: (ta) => mdActions.lines(ta, () => '- ', /^\s*[-*+]\s+(?!\[[ xX]\])/) },
+  { icon: 'listOrdered', title: 'Нумерованный список', run: (ta) => mdActions.lines(ta, (i) => `${i + 1}. `, /^\s*\d+[.)]\s+/) },
+  { icon: 'checklist', title: 'Чек-лист', run: (ta) => mdActions.lines(ta, () => '- [ ] ', /^\s*[-*+]\s+\[[ xX]\]\s+/) },
+  { icon: 'quote', title: 'Цитата', run: (ta) => mdActions.lines(ta, () => '> ', /^>\s?/) },
+  null,
+  { icon: 'code', title: 'Код', run: (ta) => mdActions.code(ta) },
+  { icon: 'link', title: 'Ссылка (⌘K)', run: (ta) => mdActions.link(ta) },
+];
+
+// Enter inside a list continues it; Enter on an empty item ends the list
+function continueList(ta, e) {
+  const { selectionStart: s, selectionEnd: end, value } = ta;
+  if (s !== end) return;
+  const lineStart = value.lastIndexOf('\n', s - 1) + 1;
+  const line = value.slice(lineStart, s);
+  const m = line.match(/^(\s*)([-*+]\s+\[[ xX]\]\s+|[-*+]\s+|(\d+)([.)])\s+|>\s?)/);
+  if (!m) return;
+  e.preventDefault();
+  if (line.trim() === m[0].trim()) {
+    // Leave a blank line so the next paragraph isn't glued to the last list item
+    ta.setSelectionRange(lineStart, s);
+    insertText(ta, '\n');
+    return;
+  }
+  let marker = m[2];
+  if (m[3]) marker = `${Number(m[3]) + 1}${m[4]} `;
+  else if (/\[[ xX]\]/.test(marker)) marker = marker.replace(/\[[xX]\]/, '[ ]');
+  insertText(ta, `\n${m[1]}${marker}`);
+}
+
+/**
+ * Description block: rendered markdown with clickable checklists; click to edit.
+ * onSave(text) persists and resolves when done.
+ */
+function descriptionEditor(getValue, onSave) {
+  const wrap = h('div', { class: 'desc' });
+  let editing = false;
+  let draft = null;
+
+  const view = () => {
+    editing = false;
+    const value = getValue();
+    const editBtn = h('button', { class: 'btn btn-ghost btn-sm', onclick: () => edit() }, icon('pencil'), 'Изменить');
+    if (!value) {
+      wrap.replaceChildren(
+        h('div', { class: 'desc-head' }, h('label', {}, 'Описание')),
+        h('button', { class: 'desc-empty', onclick: () => edit() },
+          'Добавьте описание…', h('span', {}, 'Поддерживается Markdown')));
+      return;
+    }
+    const rendered = renderMarkdown(value);
+    rendered.querySelectorAll('input[type="checkbox"]').forEach((box, i) => {
+      box.disabled = false;
+      box.addEventListener('click', (e) => e.stopPropagation());
+      box.addEventListener('change', async () => {
+        try { await onSave(toggleTask(getValue(), i)); } catch (err) { fail(err); }
+        view();
+      });
+    });
+    rendered.addEventListener('click', (e) => {
+      if (e.target.closest('a, input') || window.getSelection()?.toString()) return;
+      edit();
+    });
+    rendered.title = 'Нажмите, чтобы редактировать';
+    wrap.replaceChildren(h('div', { class: 'desc-head' }, h('label', {}, 'Описание'), editBtn), rendered);
+  };
+
+  const edit = () => {
+    editing = true;
+    const ta = autosize(h('textarea', {
+      class: 'textarea card-desc', maxlength: 10000, value: draft ?? getValue(),
+      placeholder: 'Опишите задачу. **жирный**, _курсив_, - [ ] чек-лист, [ссылка](https://…)',
+    }));
+    ta.addEventListener('input', () => { draft = ta.value; });
+    const preview = h('div', { class: 'desc-preview', hidden: true });
+    const previewBtn = h('button', {
+      class: 'md-tool md-preview-toggle', type: 'button', title: 'Предпросмотр', 'aria-pressed': 'false',
+      onclick: () => {
+        const on = preview.hidden;
+        preview.hidden = !on;
+        ta.hidden = on;
+        previewBtn.setAttribute('aria-pressed', String(on));
+        toolbar.classList.toggle('previewing', on);
+        if (on) preview.replaceChildren(ta.value.trim() ? renderMarkdown(ta.value) : h('p', { class: 'muted' }, 'Нечего показать'));
+        else ta.focus();
+      },
+    }, icon('eye'));
+    const toolbar = h('div', { class: 'md-toolbar', role: 'toolbar', 'aria-label': 'Форматирование' },
+      MD_TOOLS.map((t) => (t
+        ? h('button', { class: 'md-tool', type: 'button', title: t.title, 'aria-label': t.title, onmousedown: (e) => e.preventDefault(), onclick: () => t.run(ta) }, icon(t.icon))
+        : h('span', { class: 'md-sep' }))),
+      h('span', { class: 'spacer' }),
+      previewBtn);
+
+    const saveBtn = h('button', { class: 'btn btn-primary btn-sm', type: 'button', onclick: () => commit() }, 'Сохранить');
+    const commit = async () => {
+      saveBtn.disabled = true;
+      try {
+        await onSave(ta.value.trim());
+        draft = null;
+        view();
+      } catch (err) { fail(err); saveBtn.disabled = false; }
+    };
+    const cancel = () => { draft = null; view(); };
+
+    ta.addEventListener('keydown', (e) => {
+      const mod = e.metaKey || e.ctrlKey;
+      if (mod && e.key === 'Enter') { e.preventDefault(); commit(); }
+      else if (mod && e.key.toLowerCase() === 'b') { e.preventDefault(); mdActions.wrap(ta, '**'); }
+      else if (mod && e.key.toLowerCase() === 'i') { e.preventDefault(); mdActions.wrap(ta, '_'); }
+      else if (mod && e.key.toLowerCase() === 'k') { e.preventDefault(); mdActions.link(ta); }
+      else if (e.key === 'Escape') { e.stopPropagation(); cancel(); }
+      else if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) continueList(ta, e);
+    });
+
+    wrap.replaceChildren(
+      h('div', { class: 'desc-head' }, h('label', {}, 'Описание')),
+      h('div', { class: 'md-editor' }, toolbar, ta, preview),
+      h('div', { class: 'desc-actions' },
+        saveBtn,
+        h('button', { class: 'btn btn-secondary btn-sm', type: 'button', onclick: cancel }, 'Отмена'),
+        h('span', { class: 'desc-hint' }, 'Markdown · ⌘↵ — сохранить')));
+    ta.focus();
+    ta.setSelectionRange(ta.value.length, ta.value.length);
+  };
+
+  view();
+  return {
+    el: wrap,
+    // Unsaved text when the modal closes mid-edit (null if nothing to save)
+    pending: () => (editing && draft !== null ? draft.trim() : null),
+  };
+}
+
 // ---------- card modal ----------
 
 function findCard(id) {
@@ -972,20 +1224,18 @@ function openCard(id) {
   };
 
   const titleInput = autosize(h('textarea', { class: 'textarea input-plain card-title-input', rows: 1, maxlength: 300, value: card.title }));
-  const descInput = autosize(h('textarea', { class: 'textarea card-desc', maxlength: 10000, placeholder: 'Добавьте описание…', value: card.description }));
-
-  const save = async () => {
-    const title = titleInput.value.trim();
-    const description = descInput.value.trim();
-    if (!title) { titleInput.value = card.title; return; }
-    if (title === card.title && description === card.description) return;
-    try {
-      replaceCard(await api('PATCH', `/api/cards/${card.id}`, { title, description }));
-    } catch (err) { fail(err); }
+  const saveFields = async (fields) => {
+    if (Object.entries(fields).every(([k, v]) => card[k] === v)) return;
+    replaceCard(await api('PATCH', `/api/cards/${card.id}`, fields));
   };
+  const saveTitle = async () => {
+    const title = titleInput.value.trim();
+    if (!title) { titleInput.value = card.title; return; }
+    try { await saveFields({ title }); } catch (err) { fail(err); }
+  };
+  const desc = descriptionEditor(() => card.description, (description) => saveFields({ description }));
   titleInput.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); titleInput.blur(); } });
-  titleInput.addEventListener('blur', save);
-  descInput.addEventListener('blur', save);
+  titleInput.addEventListener('blur', saveTitle);
 
   drawCover();
   drawDropzone();
@@ -997,7 +1247,7 @@ function openCard(id) {
         h('div', {}, titleInput, h('div', { class: 'muted', style: { marginTop: '2px' } }, `в столбце «${col.title}» · создана ${formatDate(card.created_at)}`)),
         h('button', { class: 'icon-btn', 'aria-label': 'Закрыть', onclick: () => m.close() }, icon('x'))),
       dropSlot,
-      h('div', { class: 'field' }, h('label', {}, 'Описание'), descInput),
+      desc.el,
       h('div', { class: 'modal-actions-row' },
         h('button', {
           class: 'btn btn-danger btn-sm', onclick: async () => {
@@ -1013,7 +1263,11 @@ function openCard(id) {
         }, icon('trash'), 'Удалить карточку'))),
   ], {
     onClose: async () => {
-      await save();
+      await saveTitle();
+      const pending = desc.pending();
+      if (pending !== null) {
+        try { await saveFields({ description: pending }); } catch (err) { fail(err); }
+      }
       if (dirty) drawBoard();
     },
   });
