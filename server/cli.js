@@ -2,6 +2,26 @@ import { db } from './db.js';
 import { hashPassword, generatePassword } from './auth.js';
 
 const [command, usernameArg] = process.argv.slice(2);
+
+// Backup commands don't need a username
+if (command === 'backup' || command === 'restore') {
+  const backup = await import('./backup.js');
+  try {
+    if (command === 'backup') {
+      const item = await backup.createBackup('manual');
+      console.log(`Резервная копия создана: ${backup.backupsDir}/${item.name}`);
+    } else {
+      if (!usernameArg) throw new Error('Укажите путь к файлу резервной копии');
+      const result = await backup.restoreFromFile(usernameArg);
+      console.log(`Восстановлено: досок ${result.stats.boards}, карточек ${result.stats.cards}.`);
+      console.log(`Копия состояния до восстановления: ${backup.backupsDir}/${result.safety}`);
+    }
+    process.exit(0);
+  } catch (err) {
+    console.error(`Ошибка: ${err.message}`);
+    process.exit(1);
+  }
+}
 const username = (usernameArg || 'admin').trim();
 
 function setPassword(existing) {
@@ -35,6 +55,6 @@ switch (command) {
     setPassword(existing);
     break;
   default:
-    console.log('Usage: node server/cli.js <create-admin|reset-password> [username]');
+    console.log('Usage: node server/cli.js <create-admin|reset-password> [username] | backup | restore <file>');
     process.exit(1);
 }

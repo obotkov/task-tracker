@@ -227,7 +227,12 @@ mkdir -p /etc/caddy/sites
 cat > /etc/caddy/sites/task-tracker.caddy <<EOF
 ${DOMAIN} {
 	encode zstd gzip
-	request_body {
+	@backup_upload path /api/backups/upload
+	request_body @backup_upload {
+		max_size 4GB
+	}
+	@regular not path /api/backups/upload
+	request_body @regular {
 		max_size 25MB
 	}
 	reverse_proxy 127.0.0.1:${APP_PORT}
@@ -273,12 +278,19 @@ case "${1:-}" in
     [ -n "$NEW" ] || { echo "Домен не указан"; exit 1; }
     echo "Passkey привязаны к домену: после смены их нужно будет добавить заново."
     DOMAIN="$NEW" exec bash "$APP_DIR/install.sh" ;;
+  backup)          run_cli backup ;;
+  restore)
+    [ -f "${2:-}" ] || { echo "Укажите файл: task-tracker restore /путь/к/копии.tar.gz"; exit 1; }
+    TMP="/var/lib/task-tracker/tmp/cli-restore-$$.tar.gz"
+    install -o tasktracker -g tasktracker -m 600 "$2" "$TMP"
+    trap 'rm -f "$TMP"' EXIT
+    run_cli restore "$TMP" ;;
   reset-password)  run_cli reset-password "${2:-admin}" ;;
   add-user)        run_cli create-admin "${2:?укажите логин}" ;;
   logs)            journalctl -u task-tracker -f ;;
   status)          systemctl status task-tracker ;;
   restart)         systemctl restart task-tracker ;;
-  *) echo "Использование: task-tracker {update|change-domain [домен]|reset-password [логин]|add-user <логин>|logs|status|restart}" ;;
+  *) echo "Использование: task-tracker {update|change-domain [домен]|backup|restore <файл>|reset-password [логин]|add-user <логин>|logs|status|restart}" ;;
 esac
 EOF
 chmod 755 /usr/local/bin/task-tracker
@@ -329,5 +341,5 @@ echo "│  Сбросить пароль:  sudo task-tracker reset-password ${AD
 fi
 echo "│"
 echo "│  После входа откройте «Настройки», чтобы добавить passkey."
-echo "│  Управление: sudo task-tracker {update|change-domain|reset-password|logs|status}"
+echo "│  Управление: sudo task-tracker {update|change-domain|backup|restore|reset-password|logs|status}"
 echo "└──────────────────────────────────────────────────────────────"

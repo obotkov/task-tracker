@@ -30,6 +30,8 @@ const ICONS = {
   code: '<path d="m16 18 6-6-6-6"/><path d="m8 6-6 6 6 6"/>',
   link: '<path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/>',
   eye: '<path d="M2.062 12.348a1 1 0 0 1 0-.696 10.75 10.75 0 0 1 19.876 0 1 1 0 0 1 0 .696 10.75 10.75 0 0 1-19.876 0"/><circle cx="12" cy="12" r="3"/>',
+  download: '<path d="M12 15V3"/><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><path d="m7 10 5 5 5-5"/>',
+  restore: '<path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/>',
   upload: '<path d="M12 3v12"/><path d="m17 8-5-5-5 5"/><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/>',
 };
 
@@ -1447,7 +1449,170 @@ function renderSettings() {
             h('div', { class: 'section-head' }, h('div', {}, h('h2', { class: 'subheading' }, 'Пароль'))),
             h('div', { class: 'section-body' }, pwForm))),
         h('aside', { class: 'settings settings-side' },
-          updatesSection()))));
+          updatesSection(),
+          backupsSection()))));
+}
+
+// ---------- backups ----------
+
+const BACKUP_TYPES = {
+  auto: 'Авто', manual: 'Вручную', 'pre-restore': 'До восстановления', upload: 'Загружена',
+};
+
+function formatDateTime(ts) {
+  return new Date(ts * 1000).toLocaleString('ru-RU', { day: 'numeric', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' });
+}
+
+function formatSize(bytes) {
+  if (bytes < 1024) return `${bytes} Б`;
+  if (bytes < 1024 ** 2) return `${(bytes / 1024).toFixed(1)} КБ`;
+  if (bytes < 1024 ** 3) return `${(bytes / 1024 ** 2).toFixed(1)} МБ`;
+  return `${(bytes / 1024 ** 3).toFixed(2)} ГБ`;
+}
+
+const statsLine = (s) => [
+  plural(s.boards, 'доска', 'доски', 'досок'),
+  plural(s.cards, 'карточка', 'карточки', 'карточек'),
+  plural(s.images, 'изображение', 'изображения', 'изображений'),
+].join(' · ');
+
+function backupsSection() {
+  const section = h('section', { class: 'card' });
+  const listSlot = h('div', { class: 'backup-list-slot' }, h('p', { class: 'muted', style: { margin: 0 } }, 'Загрузка…'));
+  const autoSlot = h('div');
+  let data = null;
+
+  const createBtn = h('button', { class: 'btn btn-secondary btn-sm', onclick: create }, icon('plus'), 'Создать копию');
+  const uploadBtn = h('button', { class: 'btn btn-outline btn-sm', onclick: uploadDump }, icon('upload'), 'Загрузить дамп');
+
+  section.append(
+    h('div', { class: 'section-head' },
+      h('div', {},
+        h('h2', { class: 'subheading' }, 'Резервные копии'),
+        h('p', {}, 'Доски, карточки, изображения, пользователи и passkey в одном архиве .tar.gz.'))),
+    h('div', { class: 'section-body' },
+      autoSlot,
+      h('div', { class: 'update-actions' }, createBtn, uploadBtn),
+      listSlot));
+
+  async function load() {
+    try {
+      data = await api('GET', '/api/backups');
+      drawAuto();
+      drawList();
+    } catch (err) { fail(err); }
+  }
+
+  function drawAuto() {
+    const { auto, keep } = data.settings;
+    const toggle = h('input', {
+      type: 'checkbox', class: 'switch', checked: auto, 'aria-label': 'Ежедневные автоматические копии',
+      onchange: () => saveSettings({ auto: toggle.checked }),
+    });
+    const select = h('select', {
+      class: 'input keep-select', 'aria-label': 'Сколько автоматических копий хранить', disabled: !auto,
+      onchange: () => saveSettings({ keep: Number(select.value) }),
+    }, [3, 7, 14, 30].concat([3, 7, 14, 30].includes(keep) ? [] : [keep]).sort((a, b) => a - b)
+      .map((n) => h('option', { value: n, selected: n === keep }, plural(n, 'копию', 'копии', 'копий'))));
+    autoSlot.replaceChildren(h('div', { class: 'backup-auto' },
+      h('label', { class: 'switch-row' }, toggle, h('span', {}, 'Каждый день автоматически')),
+      h('div', { class: 'keep-row' }, h('span', { class: 'muted' }, 'хранить'), select)));
+  }
+
+  async function saveSettings(patch) {
+    try {
+      data.settings = await api('PUT', '/api/backups/settings', patch);
+      drawAuto();
+      if (patch.keep) load();
+    } catch (err) { fail(err); drawAuto(); }
+  }
+
+  function drawList() {
+    if (!data.backups.length) {
+      listSlot.replaceChildren(h('p', { class: 'muted', style: { margin: 0 } }, 'Копий пока нет.'));
+      return;
+    }
+    listSlot.replaceChildren(h('ul', { class: 'backup-list' }, data.backups.map((b) => h('li', {},
+      h('div', { class: 'backup-text' },
+        h('strong', {}, formatDateTime(b.createdAt)),
+        h('span', {}, h('span', { class: `badge backup-type ${b.type}` }, BACKUP_TYPES[b.type] || b.type), formatSize(b.size))),
+      h('div', { class: 'backup-actions' },
+        h('a', { class: 'icon-btn', href: `/api/backups/${encodeURIComponent(b.name)}/download`, download: b.name, title: 'Скачать', 'aria-label': 'Скачать' }, icon('download')),
+        h('button', { class: 'icon-btn', title: 'Восстановить', 'aria-label': 'Восстановить', onclick: () => restore(b) }, icon('restore')),
+        h('button', { class: 'icon-btn danger', title: 'Удалить', 'aria-label': 'Удалить', onclick: () => remove(b) }, icon('trash')))))));
+  }
+
+  async function withBusy(btn, label, fn) {
+    const original = [...btn.childNodes];
+    btn.disabled = true;
+    btn.replaceChildren(h('span', { class: 'spinner' }), label);
+    try { return await fn(); } finally {
+      btn.disabled = false;
+      btn.replaceChildren(...original);
+    }
+  }
+
+  async function create() {
+    await withBusy(createBtn, 'Создаю…', async () => {
+      try {
+        await api('POST', '/api/backups');
+        toast('Резервная копия создана');
+        await load();
+      } catch (err) { fail(err); }
+    });
+  }
+
+  async function remove(b) {
+    const ok = await confirmDialog({ title: 'Удалить резервную копию?', message: `Копия от ${formatDateTime(b.createdAt)} будет удалена с сервера.` });
+    if (!ok) return;
+    try {
+      await api('DELETE', `/api/backups/${encodeURIComponent(b.name)}`);
+      await load();
+    } catch (err) { fail(err); }
+  }
+
+  async function restore(b, details) {
+    const ok = await confirmDialog({
+      title: 'Восстановить из копии?',
+      message: `Все текущие доски, карточки, изображения и пользователи будут заменены данными из копии от ${formatDateTime(b.backupCreatedAt ? Date.parse(b.backupCreatedAt) / 1000 : b.createdAt)}${details ? ` (${statsLine(details)})` : ''}. Перед этим автоматически сохранится копия текущего состояния. Возможно, потребуется войти заново.`,
+      confirmLabel: 'Восстановить',
+    });
+    if (!ok) return;
+    const overlay = h('div', { class: 'modal-backdrop busy-overlay' },
+      h('div', { class: 'card busy-card' }, h('span', { class: 'spinner' }), 'Восстанавливаю данные…'));
+    document.body.append(overlay);
+    try {
+      const res = await api('POST', `/api/backups/${encodeURIComponent(b.name)}/restore`);
+      toast(`Восстановлено: ${plural(res.stats.boards, 'доска', 'доски', 'досок')}, ${plural(res.stats.cards, 'карточка', 'карточки', 'карточек')}`);
+      setTimeout(() => location.reload(), 1200);
+    } catch (err) {
+      overlay.remove();
+      fail(err);
+    }
+  }
+
+  function uploadDump() {
+    const input = h('input', { type: 'file', accept: '.tar.gz,.tgz,application/gzip,application/x-gzip' });
+    input.addEventListener('change', async () => {
+      const file = input.files[0];
+      if (!file) return;
+      if (data && file.size > data.maxUploadMb * 1024 * 1024) return fail(new Error(`Файл больше ${data.maxUploadMb} МБ`));
+      const fd = new FormData();
+      fd.append('file', file);
+      await withBusy(uploadBtn, 'Загружаю…', async () => {
+        try {
+          const item = await api('POST', '/api/backups/upload', fd);
+          await load();
+          toast('Дамп загружен и проверен');
+          restore(item, item.stats);
+        } catch (err) { fail(err); }
+      });
+    });
+    input.click();
+  }
+
+  load();
+  return section;
 }
 
 // ---------- updates ----------

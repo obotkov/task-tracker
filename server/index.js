@@ -13,6 +13,8 @@ import {
 import { config } from './config.js';
 import { db, tx } from './db.js';
 import { systemRouter } from './system.js';
+import { backupRouter } from './backup-api.js';
+import { startScheduler } from './backup.js';
 import {
   hashPassword, verifyPassword, startSession, endSession, currentUser, requireAuth,
   storeChallenge, takeChallenge, loginAllowed, loginFailed, loginSucceeded,
@@ -393,6 +395,7 @@ api.delete('/cards/:id', (req, res) => {
 });
 
 api.use('/system', systemRouter);
+api.use('/backups', backupRouter);
 
 app.use('/api', api);
 app.use('/api', (req, res) => notFound(res));
@@ -415,6 +418,7 @@ app.use((err, req, res, next) => {
 });
 
 const userCount = db.prepare('SELECT COUNT(*) AS n FROM users').get().n;
+startScheduler();
 app.listen(config.port, config.host, () => {
   console.log(`Task Tracker listening on http://${config.host}:${config.port} (public origin: ${config.origin})`);
   if (!userCount) console.log('No users yet — run: npm run create-admin');
