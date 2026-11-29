@@ -11,7 +11,7 @@ import {
 } from '@simplewebauthn/server';
 
 import { config } from './config.js';
-import { db, tx } from './db.js';
+import { db, tx, seedLabels, LABEL_COLORS } from './db.js';
 import { systemRouter } from './system.js';
 import { backupRouter } from './backup-api.js';
 import { startScheduler } from './backup.js';
@@ -233,6 +233,7 @@ api.post('/boards', (req, res) => {
   const id = tx(() => {
     const { lastInsertRowid } = db.prepare('INSERT INTO boards (name) VALUES (?)').run(name);
     db.prepare('INSERT INTO columns (board_id, title, position) VALUES (?, ?, 0)').run(lastInsertRowid, 'Задачи');
+    seedLabels(lastInsertRowid);
     return Number(lastInsertRowid);
   });
   res.status(201).json({ id, name });
@@ -247,8 +248,14 @@ function boardPayload(id) {
     FROM cards k JOIN columns c ON c.id = k.column_id
     WHERE c.board_id = ? ORDER BY k.position, k.id
   `).all(id);
+  const labels = db.prepare('SELECT id, name, color, position FROM labels WHERE board_id = ? ORDER BY position, id').all(id);
+  const links = db.prepare(`
+    SELECT cl.card_id, cl.label_id FROM card_labels cl JOIN labels l ON l.id = cl.label_id
+    WHERE l.board_id = ? ORDER BY l.position, l.id
+  `).all(id);
+  for (const card of cards) card.label_ids = links.filter((l) => l.card_id === card.id).map((l) => l.label_id);
   for (const col of columns) col.cards = cards.filter((k) => k.column_id === col.id);
-  return { ...board, columns };
+  return { ...board, labels, columns };
 }
 
 api.get('/boards/:id', (req, res) => {
@@ -342,7 +349,7 @@ api.post('/columns/:id/cards', uploadCover, (req, res) => {
   const cover = req.file?.filename || null;
   const { lastInsertRowid } = db.prepare('INSERT INTO cards (column_id, title, cover, position) VALUES (?, ?, ?, ?)')
     .run(req.params.id, title, cover, pos);
-  res.status(201).json(db.prepare('SELECT * FROM cards WHERE id = ?').get(lastInsertRowid));
+  res.status(201).json({ ...db.prepare('SELECT * FROM cards WHERE id = ?').get(lastInsertRowid), label_ids: [] });
 });
 
 api.patch('/cards/:id', (req, res) => {
@@ -401,6 +408,56 @@ api.delete('/cards/:id', (req, res) => {
 
 api.use('/system', systemRouter);
 api.use('/backups', backupRouter);
+
+// ---------- labels ----------
+
+const labelColor = (v) => (LABEL_COLORS.includes(v) ? v : null);
+
+api.post('/boards/:id/labels', (req, res) => {
+  if (!db.prepare('SELECT 1 FROM boards WHERE id = ?').get(req.params.id)) return notFound(res);
+  const color = labelColor(req.body.color);
+  if (!color) return bad(res, 'Выберите цвет метки');
+  const name = text(req.body.name, 50);
+  const { pos } = db.prepare('SELECT COALESCE(MAX(position), -1) + 1 AS pos FROM labels WHERE board_id = ?').get(req.params.id);
+  const { lastInsertRowid } = db.prepare('INSERT INTO labels (board_id, name, color, position) VALUES (?, ?, ?, ?)')
+    .run(req.params.id, name, color, pos);
+  res.status(201).json(db.prepare('SELECT id, name, color, position FROM labels WHERE id = ?').get(lastInsertRowid));
+});
+
+api.patch('/labels/:id', (req, res) => {
+  const label = db.prepare('SELECT * FROM labels WHERE id = ?').get(req.params.id);
+  if (!label) return notFound(res);
+  const name = req.body.name !== undefined ? text(req.body.name, 50) : label.name;
+  const color = req.body.color !== undefined ? labelColor(req.body.color) : label.color;
+  if (!color) return bad(res, 'Неизвестный цвет метки');
+  db.prepare('UPDATE labels SET name = ?, color = ? WHERE id = ?').run(name, color, label.id);
+  res.json({ id: label.id, name, color, position: label.position });
+});
+
+api.delete('/labels/:id', (req, res) => {
+  const r = db.prepare('DELETE FROM labels WHERE id = ?').run(req.params.id);
+  r.changes ? res.json({ ok: true }) : notFound(res);
+});
+
+function cardAndLabel(req) {
+  const card = db.prepare('SELECT k.id, c.board_id FROM cards k JOIN columns c ON c.id = k.column_id WHERE k.id = ?').get(req.params.id);
+  const label = db.prepare('SELECT * FROM labels WHERE id = ?').get(req.params.labelId);
+  return card && label && card.board_id === label.board_id ? { card, label } : null;
+}
+
+api.put('/cards/:id/labels/:labelId', (req, res) => {
+  const found = cardAndLabel(req);
+  if (!found) return notFound(res);
+  db.prepare('INSERT OR IGNORE INTO card_labels (card_id, label_id) VALUES (?, ?)').run(found.card.id, found.label.id);
+  res.json({ ok: true });
+});
+
+api.delete('/cards/:id/labels/:labelId', (req, res) => {
+  const found = cardAndLabel(req);
+  if (!found) return notFound(res);
+  db.prepare('DELETE FROM card_labels WHERE card_id = ? AND label_id = ?').run(found.card.id, found.label.id);
+  res.json({ ok: true });
+});
 
 app.use('/api', api);
 app.use('/api', (req, res) => notFound(res));

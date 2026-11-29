@@ -20,7 +20,7 @@ fs.mkdirSync(backupsDir, { recursive: true });
 fs.mkdirSync(tmpDir, { recursive: true });
 
 // Tables restored from a backup. `settings` stays as is: it's server configuration.
-const DATA_TABLES = ['users', 'sessions', 'passkeys', 'boards', 'columns', 'cards'];
+const DATA_TABLES = ['users', 'sessions', 'passkeys', 'boards', 'columns', 'cards', 'labels', 'card_labels'];
 const TYPES = ['auto', 'manual', 'pre-restore', 'upload'];
 const NAME_RE = /^task-tracker-\d{4}-\d{2}-\d{2}_\d{6}-(auto|manual|pre-restore|upload)\.tar\.gz$/;
 

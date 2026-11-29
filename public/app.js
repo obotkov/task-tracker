@@ -35,6 +35,7 @@ const ICONS = {
   sun: '<circle cx="12" cy="12" r="4"/><path d="M12 2v2"/><path d="M12 20v2"/><path d="m4.93 4.93 1.41 1.41"/><path d="m17.66 17.66 1.41 1.41"/><path d="M2 12h2"/><path d="M20 12h2"/><path d="m6.34 17.66-1.41 1.41"/><path d="m19.07 4.93-1.41 1.41"/>',
   moon: '<path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"/>',
   monitor: '<rect width="20" height="14" x="2" y="3" rx="2"/><path d="M8 21h8"/><path d="M12 17v4"/>',
+  chevronLeft: '<path d="m15 18-6-6 6-6"/>',
   upload: '<path d="M12 3v12"/><path d="m17 8-5-5-5 5"/><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/>',
 };
 
@@ -295,6 +296,7 @@ function openPopover(anchor, menu) {
   const left = Math.min(Math.max(8, r.right - menu.offsetWidth), window.innerWidth - menu.offsetWidth - 8);
   let top = r.bottom + 6;
   if (top + menu.offsetHeight > window.innerHeight - 8) top = r.top - menu.offsetHeight - 6;
+  top = Math.max(8, Math.min(top, window.innerHeight - menu.offsetHeight - 8));
   Object.assign(menu.style, { left: `${left}px`, top: `${top}px` });
   const onDown = (e) => { if (!menu.contains(e.target) && !anchor.contains(e.target)) closeMenu(); };
   const onKey = (e) => { if (e.key === 'Escape') closeMenu(); };
@@ -666,7 +668,7 @@ function drawBoard() {
     ]),
   }, icon('more'));
 
-  const columnsEl = h('div', { class: 'columns' },
+  const columnsEl = h('div', { class: `columns${labelsExpanded ? ' labels-expanded' : ''}` },
     board.columns.map(drawColumn),
     drawNewColumn());
 
@@ -829,6 +831,7 @@ function drawTask(card) {
   const el = h('article', { class: 'task', tabindex: 0, 'data-card': card.id },
     card.cover && h('img', { class: 'task-cover', src: coverUrl(card.cover), alt: '', loading: 'lazy', draggable: false }),
     h('div', { class: 'task-body' },
+      taskLabels(card),
       h('div', { class: 'task-title' }, card.title),
       taskMeta(card)));
   el.addEventListener('keydown', (e) => { if (e.key === 'Enter') openCard(card.id); });
@@ -880,11 +883,184 @@ function drawNewColumn() {
   return wrap;
 }
 
+// ---------- labels ----------
+
+const LABEL_COLORS = [
+  { id: 'green', name: 'Зелёный' }, { id: 'yellow', name: 'Жёлтый' }, { id: 'orange', name: 'Оранжевый' },
+  { id: 'red', name: 'Красный' }, { id: 'purple', name: 'Фиолетовый' }, { id: 'blue', name: 'Синий' },
+  { id: 'sky', name: 'Голубой' }, { id: 'lime', name: 'Салатовый' }, { id: 'pink', name: 'Розовый' },
+  { id: 'gray', name: 'Серый' },
+];
+const labelColorName = (id) => LABEL_COLORS.find((c) => c.id === id)?.name || id;
+const labelTitle = (l) => l.name || `${labelColorName(l.color)} метка`;
+
+// Board-wide: compact color bars or expanded chips with text (remembered per browser)
+let labelsExpanded = (() => { try { return localStorage.getItem('tt_labels_expanded') === '1'; } catch { return false; } })();
+
+function toggleLabelsExpanded() {
+  labelsExpanded = !labelsExpanded;
+  try { localStorage.setItem('tt_labels_expanded', labelsExpanded ? '1' : '0'); } catch {}
+  document.querySelector('.columns')?.classList.toggle('labels-expanded', labelsExpanded);
+}
+
+function cardLabels(card) {
+  const labels = boardUi.board?.labels || [];
+  return labels.filter((l) => card.label_ids?.includes(l.id));
+}
+
+function taskLabels(card) {
+  const labels = cardLabels(card);
+  if (!labels.length) return null;
+  const row = h('div', {
+    class: 'task-labels', title: labelsExpanded ? 'Свернуть метки' : 'Показать названия меток',
+    onclick: (e) => { e.stopPropagation(); toggleLabelsExpanded(); },
+  }, labels.map((l) => h('span', { class: 'label-chip', 'data-label': l.color, 'aria-label': labelTitle(l) },
+    h('span', { class: 'label-text' }, l.name))));
+  return row;
+}
+
+async function setCardLabel(card, label, on) {
+  const ids = new Set(card.label_ids || []);
+  if (on) ids.add(label.id); else ids.delete(label.id);
+  card.label_ids = [...ids];
+  try {
+    await api(on ? 'PUT' : 'DELETE', `/api/cards/${card.id}/labels/${label.id}`);
+  } catch (err) {
+    if (on) ids.delete(label.id); else ids.add(label.id);
+    card.label_ids = [...ids];
+    throw err;
+  }
+}
+
+// The «Метки» popover: search, toggle, create, edit, delete
+function openLabelsPicker(anchor, card, onChange) {
+  const board = boardUi.board;
+  const pop = h('div', { class: 'menu labels-pop', role: 'dialog', 'aria-label': 'Метки' });
+  let query = '';
+
+  const header = (title, back) => h('div', { class: 'labels-pop-head' },
+    back ? h('button', { class: 'icon-btn', 'aria-label': 'Назад', onclick: back }, icon('chevronLeft')) : h('span', { class: 'pop-spacer' }),
+    h('strong', {}, title),
+    h('button', { class: 'icon-btn', 'aria-label': 'Закрыть', onclick: () => closeMenu?.() }, icon('x')));
+
+  function list() {
+    const search = h('input', { class: 'input', placeholder: 'Искать метки…', value: query, 'aria-label': 'Искать метки' });
+    const rows = h('div', { class: 'label-rows' });
+    const drawRows = () => {
+      const q = query.trim().toLowerCase();
+      const items = board.labels.filter((l) => !q || l.name.toLowerCase().includes(q) || labelColorName(l.color).toLowerCase().includes(q));
+      rows.replaceChildren(...(items.length ? items.map((l) => {
+        const checked = card.label_ids?.includes(l.id);
+        const toggle = async () => {
+          try { await setCardLabel(card, l, !checked); onChange(); drawRows(); } catch (err) { fail(err); }
+        };
+        return h('div', { class: 'label-row' },
+          h('input', { type: 'checkbox', class: 'label-check', checked, 'aria-label': labelTitle(l), onchange: toggle }),
+          h('button', { class: 'label-bar', 'data-label': l.color, title: labelTitle(l), onclick: toggle }, l.name),
+          h('button', { class: 'icon-btn', 'aria-label': `Изменить метку ${labelTitle(l)}`, onclick: () => editor(l) }, icon('pencil')));
+      }) : [h('p', { class: 'muted labels-empty' }, 'Ничего не найдено')]));
+    };
+    search.addEventListener('input', () => { query = search.value; drawRows(); });
+    drawRows();
+    pop.replaceChildren(
+      header('Метки'),
+      search,
+      h('div', { class: 'labels-caption' }, 'Метки'),
+      rows,
+      h('button', { class: 'btn btn-secondary btn-block labels-create', onclick: () => editor(null) }, 'Создать новую метку'));
+    search.focus();
+  }
+
+  function editor(label) {
+    let name = label?.name || query.trim();
+    let color = label?.color || LABEL_COLORS.find((c) => !board.labels.some((l) => l.color === c.id))?.id || 'green';
+    const preview = h('div', { class: 'label-preview' });
+    const drawPreview = () => {
+      preview.replaceChildren(h('span', { class: 'label-bar static', 'data-label': color }, name));
+    };
+    const input = h('input', { class: 'input', placeholder: 'Название (необязательно)', maxlength: 50, value: name, 'aria-label': 'Название метки' });
+    input.addEventListener('input', () => { name = input.value; drawPreview(); });
+    const swatches = h('div', { class: 'label-swatches', role: 'radiogroup', 'aria-label': 'Цвет метки' });
+    const drawSwatches = () => swatches.replaceChildren(...LABEL_COLORS.map((c) => h('button', {
+      class: 'label-swatch', 'data-label': c.id, role: 'radio', title: c.name, 'aria-label': c.name,
+      'aria-checked': String(c.id === color),
+      onclick: () => { color = c.id; drawSwatches(); drawPreview(); },
+    }, c.id === color && icon('check'))));
+    drawSwatches();
+    drawPreview();
+
+    const save = async () => {
+      try {
+        if (label) {
+          Object.assign(label, await api('PATCH', `/api/labels/${label.id}`, { name: name.trim(), color }));
+        } else {
+          const created = await api('POST', `/api/boards/${board.id}/labels`, { name: name.trim(), color });
+          board.labels.push(created);
+          await setCardLabel(card, created, true);
+        }
+        query = '';
+        onChange();
+        list();
+      } catch (err) { fail(err); }
+    };
+    input.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); save(); } });
+
+    const remove = label && (async () => {
+      const used = board.columns.reduce((n, c) => n + c.cards.filter((k) => k.label_ids?.includes(label.id)).length, 0);
+      const ok = await confirmDialog({
+        title: 'Удалить метку?',
+        message: used ? `Метка «${labelTitle(label)}» будет снята с ${plural(used, 'карточки', 'карточек', 'карточек')}.` : `Метка «${labelTitle(label)}» будет удалена.`,
+      });
+      if (!ok) return;
+      try {
+        await api('DELETE', `/api/labels/${label.id}`);
+        board.labels = board.labels.filter((l) => l.id !== label.id);
+        for (const c of board.columns) for (const k of c.cards) k.label_ids = (k.label_ids || []).filter((id) => id !== label.id);
+        onChange();
+      } catch (err) { fail(err); }
+    });
+
+    pop.replaceChildren(
+      header(label ? 'Изменить метку' : 'Новая метка', list),
+      preview,
+      h('div', { class: 'field' }, h('label', {}, 'Название'), input),
+      h('div', { class: 'field' }, h('label', {}, 'Цвет'), swatches),
+      h('div', { class: 'labels-edit-actions' },
+        h('button', { class: 'btn btn-primary btn-sm', onclick: save }, label ? 'Сохранить' : 'Создать'),
+        remove && h('button', { class: 'btn btn-danger btn-sm', onclick: remove }, 'Удалить')));
+    input.focus();
+  }
+
+  openPopover(anchor, pop);
+  list();
+}
+
+function cardLabelsSection(card, onChange) {
+  const wrap = h('div', { class: 'card-labels-section' });
+  const draw = () => {
+    const labels = cardLabels(card);
+    const addBtn = h('button', {
+      class: 'label-add', 'aria-label': 'Добавить метку', title: 'Метки',
+      onclick: () => openLabelsPicker(addBtn, card, () => { draw(); onChange(); }),
+    }, icon('plus'));
+    wrap.replaceChildren(
+      h('label', {}, 'Метки'),
+      h('div', { class: 'card-labels' },
+        labels.map((l) => h('button', {
+          class: 'label-chip big', 'data-label': l.color, title: labelTitle(l),
+          onclick: () => openLabelsPicker(addBtn, card, () => { draw(); onChange(); }),
+        }, h('span', { class: 'label-text' }, l.name))),
+        addBtn));
+  };
+  draw();
+  return wrap;
+}
+
 // ---------- drag and drop (pointer events: works with mouse and touch) ----------
 
 function enableDrag(el, card) {
   el.addEventListener('pointerdown', (down) => {
-    if (down.button !== 0 || down.target.closest('button, a, input, textarea')) return;
+    if (down.button !== 0 || down.target.closest('button, a, input, textarea, .task-labels')) return;
     const isTouch = down.pointerType !== 'mouse';
     const startX = down.clientX, startY = down.clientY;
     let dragging = false, ghost, placeholder, offsetX, offsetY, longPress, autoScroll, lastX, lastY;
@@ -1328,6 +1504,7 @@ function openCard(id) {
       h('div', { class: 'modal-head' },
         h('div', {}, titleInput, h('div', { class: 'muted', style: { marginTop: '2px' } }, `в столбце «${col.title}» · создана ${formatDate(card.created_at)}`)),
         h('button', { class: 'icon-btn', 'aria-label': 'Закрыть', onclick: () => m.close() }, icon('x'))),
+      cardLabelsSection(card, () => { dirty = true; drawBoard(); }),
       dropSlot,
       desc.el,
       h('div', { class: 'modal-actions-row' },
