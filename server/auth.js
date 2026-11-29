@@ -69,7 +69,7 @@ export function currentUser(req) {
   const token = parseCookies(req)[SESSION_COOKIE];
   if (!token) return null;
   return db.prepare(`
-    SELECT u.id, u.username FROM sessions s JOIN users u ON u.id = s.user_id
+    SELECT u.id, u.username, u.theme FROM sessions s JOIN users u ON u.id = s.user_id
     WHERE s.token_hash = ? AND s.expires_at > unixepoch()
   `).get(sha256(token)) || null;
 }

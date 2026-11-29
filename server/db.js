@@ -59,6 +59,10 @@ db.exec(`
   CREATE INDEX IF NOT EXISTS idx_cards_column ON cards(column_id, position);
 `);
 
+// Migrations for databases created by earlier versions
+const userColumns = db.prepare('PRAGMA table_info(users)').all().map((c) => c.name);
+if (!userColumns.includes('theme')) db.exec(`ALTER TABLE users ADD COLUMN theme TEXT NOT NULL DEFAULT 'paper'`);
+
 export function tx(fn) {
   db.exec('BEGIN');
   try {

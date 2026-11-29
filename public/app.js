@@ -17,6 +17,7 @@ const ICONS = {
   pencil: '<path d="M21.174 6.812a1 1 0 0 0-3.986-3.987L3.842 16.174a2 2 0 0 0-.5.83l-1.321 4.352a.5.5 0 0 0 .623.622l4.353-1.32a2 2 0 0 0 .83-.497z"/>',
   kanban: '<path d="M6 5v11"/><path d="M12 5v6"/><path d="M18 5v14"/>',
   text: '<path d="M15 18H3"/><path d="M17 6H3"/><path d="M21 12H3"/>',
+  check: '<path d="M20 6 9 17l-5-5"/>',
   upload: '<path d="M12 3v12"/><path d="m17 8-5-5-5 5"/><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/>',
 };
 
@@ -135,6 +136,21 @@ async function registerPasskey() {
   await api('POST', '/api/passkeys/register/verify', { response, name: defaultPasskeyName() });
 }
 
+// ---------- themes ----------
+
+const THEMES = [
+  { id: 'paper', name: 'Бумага', hint: 'Тёплый холст, синие акценты' },
+  { id: 'classic', name: 'Классика', hint: 'Строгий монохром' },
+];
+
+function applyTheme(theme) {
+  if (!THEMES.some((t) => t.id === theme)) theme = 'paper';
+  document.documentElement.dataset.theme = theme;
+  try { localStorage.setItem('tt_theme', theme); } catch {}
+  const color = getComputedStyle(document.documentElement).getPropertyValue('--theme-color').trim();
+  document.querySelector('meta[name="theme-color"]')?.setAttribute('content', color);
+}
+
 // ---------- overlays: menu, modal, confirm ----------
 
 let closeMenu = null;
@@ -222,6 +238,7 @@ async function loadMe() {
     const me = await api('GET', '/api/me');
     state.user = me.user;
     state.passkeys = me.passkeys;
+    applyTheme(me.user.theme);
   } catch {
     state.user = null;
   }
@@ -266,7 +283,7 @@ function topbar(crumbs = []) {
             : h('a', { href: c.href, 'data-link': true }, c.label),
         ])),
       h('div', { class: 'topbar-actions' },
-        h('a', { class: 'icon-btn', href: '/settings', 'data-link': true, title: 'Профиль и безопасность', 'aria-label': 'Профиль и безопасность' }, icon('user')),
+        h('a', { class: 'icon-btn', href: '/settings', 'data-link': true, title: 'Настройки', 'aria-label': 'Настройки' }, icon('user')),
         h('button', { class: 'icon-btn', title: 'Выйти', 'aria-label': 'Выйти', onclick: logout }, icon('logout')))));
 }
 
@@ -391,7 +408,7 @@ async function renderBoards(token) {
     grid.append(h('a', { class: 'card board-tile', href: `/b/${b.id}`, 'data-link': true },
       b.cover
         ? h('div', { class: 'tile-cover', style: { backgroundImage: `url("${coverUrl(b.cover)}")` } })
-        : h('div', { class: 'tile-cover empty' }, h('span'), h('span'), h('span')),
+        : h('div', { class: 'tile-cover empty', 'data-accent': (b.id % 6) + 1 }, h('span'), h('span'), h('span')),
       h('div', { class: 'tile-body' },
         h('div', { class: 'tile-name' }, b.name),
         h('div', { class: 'tile-meta' },
@@ -425,7 +442,7 @@ async function renderBoards(token) {
       h('div', { class: 'page-head' },
         h('div', {},
           h('h1', { class: 'display' }, 'Доски'),
-          h('p', { class: 'muted' }, boards.length ? plural(boards.length, 'доска', 'доски', 'досок') : 'Создайте первую доску, чтобы начать'))),
+          h('p', { class: 'lede' }, boards.length ? plural(boards.length, 'доска', 'доски', 'досок') : 'Создайте первую доску, чтобы начать'))),
       grid));
 }
 
@@ -520,10 +537,11 @@ function drawBoard() {
   if (composer) composer.focus();
 }
 
-function drawColumn(col) {
-  const titleEl = h('div', { class: 'column-title', title: 'Переименовать', onclick: editTitle }, col.title);
+function drawColumn(col, index) {
+  const titleEl = h('div', { class: 'column-title', title: 'Переименовать', onclick: editTitle, 'data-accent': (index % 6) + 1 }, col.title);
+  const titleWrap = h('div', { class: 'column-title-wrap' }, titleEl);
   const head = h('div', { class: 'column-head' },
-    titleEl,
+    titleWrap,
     h('span', { class: 'badge' }, col.cards.length));
 
   function editTitle() {
@@ -546,7 +564,7 @@ function drawColumn(col) {
       if (e.key === 'Escape') save(false);
     });
     input.addEventListener('blur', () => save(true));
-    titleEl.replaceWith(input);
+    titleWrap.replaceWith(input);
     input.select();
   }
 
@@ -953,7 +971,44 @@ function openCard(id) {
 // ---------- settings ----------
 
 function renderSettings() {
-  document.title = 'Профиль — Task Tracker';
+  document.title = 'Настройки — Task Tracker';
+
+  const themeSection = h('section', { class: 'card' });
+  const drawThemes = () => {
+    const current = state.user.theme || 'paper';
+    themeSection.replaceChildren(
+      h('div', { class: 'section-head' },
+        h('div', {}, h('h2', { class: 'subheading' }, 'Оформление'), h('p', {}, 'Тема применяется ко всему трекеру и сохраняется в вашем профиле.'))),
+      h('div', { class: 'section-body' },
+        h('div', { class: 'theme-options', role: 'radiogroup', 'aria-label': 'Тема оформления' },
+          THEMES.map((t) => h('button', {
+            class: 'theme-option', role: 'radio', 'aria-checked': String(t.id === current),
+            onclick: async () => {
+              if (t.id === current) return;
+              const previous = current;
+              state.user.theme = t.id;
+              applyTheme(t.id);
+              drawThemes();
+              try {
+                await api('PUT', '/api/me/theme', { theme: t.id });
+              } catch (err) {
+                state.user.theme = previous;
+                applyTheme(previous);
+                drawThemes();
+                fail(err);
+              }
+            },
+          },
+          h('div', { class: 'theme-preview', 'data-theme': t.id },
+            h('div', { class: 'pv-title' }, h('i'), 'Доска'),
+            h('div', { class: 'pv-cols' },
+              h('div', { class: 'pv-col' }, h('b', {}, 'Задачи'), h('div', { class: 'pv-task cover' }), h('div', { class: 'pv-task' })),
+              h('div', { class: 'pv-col' }, h('b', {}, 'В работе'), h('div', { class: 'pv-task' }), h('div', { class: 'pv-btn' }, 'Добавить')))),
+          h('div', { class: 'theme-label' },
+            h('div', {}, h('strong', {}, t.name), h('span', {}, t.hint)),
+            h('span', { class: 'theme-check' }, icon('check'))))))));
+  };
+  drawThemes();
 
   const passkeySection = h('section', { class: 'card' });
   const drawPasskeys = () => {
@@ -1021,11 +1076,12 @@ function renderSettings() {
   pwError,
   h('div', { class: 'actions' }, h('button', { class: 'btn btn-secondary', type: 'submit' }, 'Сменить пароль')));
 
-  mount(topbar([{ label: 'Профиль' }]),
+  mount(topbar([{ label: 'Настройки' }]),
     h('main', { class: 'page' },
       h('div', { class: 'page-head' },
-        h('div', {}, h('h1', { class: 'display' }, 'Профиль'), h('p', { class: 'muted' }, `Вы вошли как ${state.user.username}`))),
+        h('div', {}, h('h1', { class: 'display' }, 'Настройки'), h('p', { class: 'lede' }, `Вы вошли как ${state.user.username}`))),
       h('div', { class: 'settings' },
+        themeSection,
         passkeySection,
         h('section', { class: 'card' },
           h('div', { class: 'section-head' }, h('div', {}, h('h2', { class: 'subheading' }, 'Пароль'))),

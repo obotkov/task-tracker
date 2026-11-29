@@ -241,7 +241,7 @@ echo "│  Пользователь «${ADMIN_USER}» уже существуе�
 echo "│  Сбросить пароль:  sudo task-tracker reset-password ${ADMIN_USER}"
 fi
 echo "│"
-echo "│  После входа откройте «Профиль», чтобы добавить passkey."
+echo "│  После входа откройте «Настройки», чтобы добавить passkey."
 if [ -n "${NO_HTTPS:-}" ]; then
 echo "│  Внимание: без HTTPS passkey работать не будут."
 fi

@@ -102,6 +102,15 @@ app.get('/api/me', requireAuth, (req, res) => {
   res.json({ user: req.user, passkeys });
 });
 
+const THEMES = ['paper', 'classic'];
+
+app.put('/api/me/theme', requireAuth, (req, res) => {
+  const theme = String(req.body.theme ?? '');
+  if (!THEMES.includes(theme)) return bad(res, 'Неизвестная тема');
+  db.prepare('UPDATE users SET theme = ? WHERE id = ?').run(theme, req.user.id);
+  res.json({ ok: true, theme });
+});
+
 app.post('/api/password', requireAuth, (req, res) => {
   const user = db.prepare('SELECT * FROM users WHERE id = ?').get(req.user.id);
   if (!verifyPassword(String(req.body.current ?? ''), user.password_hash)) return bad(res, 'Текущий пароль неверный');
