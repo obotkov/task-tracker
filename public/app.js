@@ -1125,9 +1125,11 @@ function updatesSection() {
         showIdle(h('div', { class: 'update-status ok' }, icon('check'), 'Установлена последняя версия'));
         return;
       }
-      const count = res.behind ? plural(res.behind, 'изменение', 'изменения', 'изменений') : 'новая версия';
+      const headline = res.behind
+        ? `Доступно обновление: ${plural(res.behind, 'изменение', 'изменения', 'изменений')}`
+        : `Доступна версия ${shortSha(res.latest.sha)}`;
       body.replaceChildren(
-        h('div', { class: 'update-status available' }, icon('upload'), `Доступно обновление: ${count}`),
+        h('div', { class: 'update-status available' }, icon('upload'), headline),
         h('ul', { class: 'commit-list' }, res.commits.map((c) => h('li', {},
           h('span', { class: 'commit-msg' }, c.message),
           h('span', { class: 'commit-meta' }, `${shortSha(c.sha)}${c.date ? ` · ${formatDate(Date.parse(c.date) / 1000)}` : ''}`)))),
