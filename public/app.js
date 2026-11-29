@@ -1921,17 +1921,17 @@ function updatesSection() {
     }
   }
 
-  async function startUpdate() {
-    const ok = await confirmDialog({
-      title: 'Обновить трекер?',
-      message: 'Сервер скачает новую версию и перезапустится. Трекер будет недоступен минуту-две, данные сохранятся.',
-      confirmLabel: 'Обновить', danger: false,
-    });
-    if (!ok) return;
+  // Starts right away, no confirmation: the progress view explains what happens
+  async function startUpdate(e) {
+    const btn = e?.currentTarget;
+    if (btn) btn.disabled = true;
     try {
       await api('POST', '/api/system/update');
       showProgress('pending');
-    } catch (err) { fail(err); }
+    } catch (err) {
+      if (btn) btn.disabled = false;
+      fail(err);
+    }
   }
 
   function showProgress(stateName, log = '') {
