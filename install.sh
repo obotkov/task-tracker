@@ -34,18 +34,27 @@ command -v apt-get >/dev/null || die "поддерживаются только 
 command -v systemctl >/dev/null || die "нужен systemd."
 
 export DEBIAN_FRONTEND=noninteractive
+# Ubuntu's needrestart: restart services automatically instead of asking, and keep quiet
+export NEEDRESTART_MODE=a NEEDRESTART_SUSPEND=1
+
+apt_quiet() { apt-get -qq -o Dpkg::Use-Pty=0 "$@" >/dev/null; }
 
 # ---------- base packages ----------
 step "Устанавливаю системные пакеты"
-apt-get update -qq
-apt-get install -y -qq ca-certificates curl gnupg git debian-keyring debian-archive-keyring apt-transport-https >/dev/null
+apt_quiet update
+apt_quiet install -y ca-certificates curl gnupg git debian-keyring debian-archive-keyring apt-transport-https
 
 # ---------- Node.js ----------
 node_major() { command -v node >/dev/null && node -p 'process.versions.node.split(".")[0]' 2>/dev/null || echo 0; }
 if [ "$(node_major)" -lt "$NODE_MAJOR" ]; then
-  step "Устанавливаю Node.js ${NODE_MAJOR}"
-  curl -fsSL "https://deb.nodesource.com/setup_${NODE_MAJOR}.x" | bash - >/dev/null
-  apt-get install -y -qq nodejs >/dev/null
+  step "Устанавливаю Node.js ${NODE_MAJOR} (это может занять пару минут)"
+  install -d -m 755 /etc/apt/keyrings
+  curl -fsSL https://deb.nodesource.com/gpgkey/nodesource-repo.gpg.key | gpg --dearmor --yes -o /etc/apt/keyrings/nodesource.gpg
+  echo "deb [signed-by=/etc/apt/keyrings/nodesource.gpg] https://deb.nodesource.com/node_${NODE_MAJOR}.x nodistro main" \
+    > /etc/apt/sources.list.d/nodesource.list
+  printf 'Package: nodejs\nPin: origin deb.nodesource.com\nPin-Priority: 600\n' > /etc/apt/preferences.d/nodesource
+  apt_quiet update
+  apt_quiet install -y nodejs
 fi
 bold "Node.js $(node -v)"
 
@@ -127,8 +136,8 @@ if [ -z "${NO_HTTPS:-}" ]; then
     step "Устанавливаю Caddy (автоматический HTTPS)"
     curl -1sLf 'https://dl.cloudsmith.io/public/caddy/stable/gpg.key' | gpg --dearmor --yes -o /usr/share/keyrings/caddy-stable-archive-keyring.gpg
     curl -1sLf 'https://dl.cloudsmith.io/public/caddy/stable/debian.deb.txt' > /etc/apt/sources.list.d/caddy-stable.list
-    apt-get update -qq
-    apt-get install -y -qq caddy >/dev/null
+    apt_quiet update
+    apt_quiet install -y caddy
   fi
 
   step "Настраиваю Caddy для ${DOMAIN}"
