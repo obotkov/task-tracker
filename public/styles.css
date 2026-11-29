@@ -634,7 +634,14 @@ body.dragging, body.dragging * { cursor: grabbing !important; user-select: none 
 
 /* ---------- settings ---------- */
 
-.settings { max-width: 680px; display: flex; flex-direction: column; gap: 16px; }
+.settings { display: flex; flex-direction: column; gap: 16px; min-width: 0; }
+.settings-layout { display: grid; grid-template-columns: minmax(0, 680px) minmax(300px, 380px); gap: 16px; align-items: start; }
+.settings-side { position: sticky; top: 72px; }
+.settings-side .section-head { flex-wrap: wrap; }
+@media (max-width: 960px) {
+  .settings-layout { grid-template-columns: minmax(0, 680px); }
+  .settings-side { position: static; }
+}
 .section-head { padding: 20px 24px 0; display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; }
 .section-head p { margin: 4px 0 0; color: var(--text-muted); }
 .section-body { padding: 16px 24px 24px; display: flex; flex-direction: column; gap: 12px; }

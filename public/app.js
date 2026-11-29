@@ -1439,13 +1439,15 @@ function renderSettings() {
     h('main', { class: 'page' },
       h('div', { class: 'page-head' },
         h('div', {}, h('h1', { class: 'display' }, 'Настройки'), h('p', { class: 'lede' }, `Вы вошли как ${state.user.username}`))),
-      h('div', { class: 'settings' },
-        themeSection,
-        passkeySection,
-        h('section', { class: 'card' },
-          h('div', { class: 'section-head' }, h('div', {}, h('h2', { class: 'subheading' }, 'Пароль'))),
-          h('div', { class: 'section-body' }, pwForm)),
-        updatesSection())));
+      h('div', { class: 'settings-layout' },
+        h('div', { class: 'settings' },
+          themeSection,
+          passkeySection,
+          h('section', { class: 'card' },
+            h('div', { class: 'section-head' }, h('div', {}, h('h2', { class: 'subheading' }, 'Пароль'))),
+            h('div', { class: 'section-body' }, pwForm))),
+        h('aside', { class: 'settings settings-side' },
+          updatesSection()))));
 }
 
 // ---------- updates ----------
