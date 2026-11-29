@@ -284,9 +284,11 @@ let closeMenu = null;
 function openMenu(anchor, items) {
   openPopover(anchor, h('div', { class: 'menu', role: 'menu' },
     items.map((it) => h('button', {
-      class: it.danger ? 'danger' : '', role: 'menuitem',
+      class: [it.danger && 'danger', it.active && 'active'].filter(Boolean).join(' '),
+      role: it.active === undefined ? 'menuitem' : 'menuitemradio',
+      'aria-checked': it.active === undefined ? null : String(it.active),
       onclick: () => { closeMenu(); it.action(); },
-    }, icon(it.icon), it.label))));
+    }, icon(it.icon), h('span', { class: 'menu-label' }, it.label), it.active && h('span', { class: 'menu-check' }, icon('check'))))));
 }
 
 function openPopover(anchor, menu) {
@@ -413,8 +415,42 @@ function topbar(crumbs = []) {
             : h('a', { href: c.href, 'data-link': true }, c.label),
         ])),
       h('div', { class: 'topbar-actions' },
+        modeButton(),
         h('a', { class: 'icon-btn', href: '/settings', 'data-link': true, title: 'Настройки', 'aria-label': 'Настройки' }, icon('user')),
         h('button', { class: 'icon-btn', title: 'Выйти', 'aria-label': 'Выйти', onclick: logout }, icon('logout')))));
+}
+
+const MODE_ICONS = { light: 'sun', dark: 'moon', system: 'monitor' };
+
+// Light / dark / system switch in the top bar
+function modeButton() {
+  const btn = h('button', {
+    class: 'icon-btn', title: 'Режим оформления', 'aria-label': 'Режим оформления', 'aria-haspopup': 'menu',
+    onclick: () => openMenu(btn, MODES.map((m) => ({
+      icon: MODE_ICONS[m.id], label: m.name, active: m.id === currentMode,
+      action: () => setMode(m.id),
+    }))),
+  }, icon(MODE_ICONS[currentMode]));
+  return btn;
+}
+
+async function setMode(mode) {
+  if (mode === currentMode) return;
+  const previous = currentMode;
+  const apply = (m) => {
+    if (state.user) state.user.mode = m;
+    applyTheme(document.documentElement.dataset.theme, m);
+    // Refresh icons and the Settings switch, if open
+    document.querySelectorAll('.topbar-actions [aria-label="Режим оформления"]').forEach((b) => b.replaceWith(modeButton()));
+    if (location.pathname === '/settings') route();
+  };
+  apply(mode);
+  try {
+    await api('PUT', '/api/me/theme', { mode });
+  } catch (err) {
+    apply(previous);
+    fail(err);
+  }
 }
 
 async function logout() {
@@ -1538,11 +1574,11 @@ function renderSettings() {
   document.title = 'Настройки — Task Tracker';
 
   const themeSection = h('section', { class: 'card' });
-  const MODE_ICONS = { light: 'sun', dark: 'moon', system: 'monitor' };
   const saveAppearance = async (patch) => {
     const previous = { theme: state.user.theme, mode: state.user.mode };
     Object.assign(state.user, patch);
     applyTheme(state.user.theme, state.user.mode);
+    document.querySelectorAll('.topbar-actions [aria-label="Режим оформления"]').forEach((b) => b.replaceWith(modeButton()));
     drawThemes();
     try {
       await api('PUT', '/api/me/theme', patch);
