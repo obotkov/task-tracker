@@ -1085,7 +1085,144 @@ function renderSettings() {
         passkeySection,
         h('section', { class: 'card' },
           h('div', { class: 'section-head' }, h('div', {}, h('h2', { class: 'subheading' }, 'Пароль'))),
-          h('div', { class: 'section-body' }, pwForm)))));
+          h('div', { class: 'section-body' }, pwForm)),
+        updatesSection())));
+}
+
+// ---------- updates ----------
+
+const shortSha = (sha) => (sha ? sha.slice(0, 7) : '—');
+
+function versionLabel(v) {
+  if (!v?.sha) return 'Версия неизвестна';
+  return v.date ? `Версия ${shortSha(v.sha)} от ${formatDate(v.date)}` : `Версия ${shortSha(v.sha)}`;
+}
+
+function updatesSection() {
+  const section = h('section', { class: 'card' });
+  const subtitle = h('p', {}, 'Загрузка…');
+  const body = h('div', { class: 'section-body' });
+  let info = null; // /api/system/version
+  let pollTimer = null;
+
+  section.append(
+    h('div', { class: 'section-head' },
+      h('div', {}, h('h2', { class: 'subheading' }, 'Обновления'), subtitle)),
+    body);
+
+  const checkBtn = () => h('button', { class: 'btn btn-secondary btn-sm', onclick: check }, 'Проверить обновления');
+
+  function showIdle(extra) {
+    body.replaceChildren(...[extra, h('div', { class: 'update-actions' }, checkBtn())].filter(Boolean));
+  }
+
+  async function check(e) {
+    const btn = e?.currentTarget;
+    if (btn) { btn.disabled = true; btn.textContent = 'Проверяю…'; }
+    try {
+      const res = await api('GET', '/api/system/updates');
+      if (res.behind === 0) {
+        showIdle(h('div', { class: 'update-status ok' }, icon('check'), 'Установлена последняя версия'));
+        return;
+      }
+      const count = res.behind ? plural(res.behind, 'изменение', 'изменения', 'изменений') : 'новая версия';
+      body.replaceChildren(
+        h('div', { class: 'update-status available' }, icon('upload'), `Доступно обновление: ${count}`),
+        h('ul', { class: 'commit-list' }, res.commits.map((c) => h('li', {},
+          h('span', { class: 'commit-msg' }, c.message),
+          h('span', { class: 'commit-meta' }, `${shortSha(c.sha)}${c.date ? ` · ${formatDate(Date.parse(c.date) / 1000)}` : ''}`)))),
+        info.selfUpdate
+          ? h('div', { class: 'update-actions' },
+            h('button', { class: 'btn btn-primary btn-sm', onclick: startUpdate }, 'Обновить'),
+            checkBtn())
+          : h('p', { class: 'muted', style: { margin: 0 } },
+            'Обновление из интерфейса работает на сервере, установленном через install.sh. Вручную: ',
+            h('code', {}, 'sudo task-tracker update')));
+    } catch (err) {
+      showIdle(h('div', { class: 'update-status error' }, err.message));
+    }
+  }
+
+  async function startUpdate() {
+    const ok = await confirmDialog({
+      title: 'Обновить трекер?',
+      message: 'Сервер скачает новую версию и перезапустится. Трекер будет недоступен минуту-две, данные сохранятся.',
+      confirmLabel: 'Обновить', danger: false,
+    });
+    if (!ok) return;
+    try {
+      await api('POST', '/api/system/update');
+      showProgress('pending');
+    } catch (err) { fail(err); }
+  }
+
+  function showProgress(stateName, log = '') {
+    clearTimeout(pollTimer);
+    const text = stateName === 'pending' ? 'Запускаю обновление…' : 'Идёт обновление. Трекер перезапустится, страница обновится сама.';
+    body.replaceChildren(
+      h('div', { class: 'update-status running' }, h('span', { class: 'spinner' }), text),
+      log && h('pre', { class: 'update-log' }, log));
+    const logEl = body.querySelector('.update-log');
+    if (logEl) logEl.scrollTop = logEl.scrollHeight;
+    const startedSha = info.version?.sha;
+    const startedAt = Date.now();
+
+    const poll = async () => {
+      if (!section.isConnected) return;
+      try {
+        const [status, version] = await Promise.all([
+          api('GET', '/api/system/update'),
+          api('GET', '/api/system/version'),
+        ]);
+        if (status.state === 'failed') return showFailed(status.log);
+        const changed = version.version?.sha && version.version.sha !== startedSha;
+        if (status.state === 'success' && (changed || Date.now() - startedAt > 5000)) {
+          toast('Трекер обновлён');
+          setTimeout(() => location.reload(), 800);
+          return;
+        }
+        if (status.state === 'pending' && Date.now() - startedAt > 60_000) {
+          return showFailed('Обновление не запустилось. Проверьте на сервере: systemctl status task-tracker-update.path');
+        }
+        if (status.state === 'running') {
+          const textEl = body.querySelector('.update-status');
+          if (textEl) textEl.lastChild.textContent = 'Идёт обновление. Трекер перезапустится, страница обновится сама.';
+          let pre = body.querySelector('.update-log');
+          if (status.log) {
+            if (!pre) { pre = h('pre', { class: 'update-log' }); body.append(pre); }
+            pre.textContent = status.log;
+            pre.scrollTop = pre.scrollHeight;
+          }
+        }
+      } catch {
+        // server is restarting — keep waiting
+      }
+      if (Date.now() - startedAt < 15 * 60_000) pollTimer = setTimeout(poll, 2000);
+      else showFailed('Обновление идёт слишком долго. Проверьте журнал на сервере: /var/lib/task-tracker/update.log');
+    };
+    pollTimer = setTimeout(poll, 1500);
+  }
+
+  function showFailed(log) {
+    showIdle(h('div', {},
+      h('div', { class: 'update-status error' }, 'Обновление завершилось с ошибкой'),
+      log && h('pre', { class: 'update-log' }, log)));
+  }
+
+  (async () => {
+    try {
+      info = await api('GET', '/api/system/version');
+      subtitle.textContent = versionLabel(info.version);
+      const status = await api('GET', '/api/system/update');
+      if (status.state === 'pending' || status.state === 'running') showProgress(status.state, status.log);
+      else showIdle();
+    } catch (err) {
+      subtitle.textContent = 'Не удалось получить версию';
+      fail(err);
+    }
+  })();
+
+  return section;
 }
 
 route();

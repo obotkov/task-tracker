@@ -552,6 +552,27 @@ body.dragging, body.dragging * { cursor: grabbing !important; user-select: none 
 .theme-preview[data-theme="classic"] .pv-task.cover { background: #e5e5e5; }
 .theme-preview .pv-btn { align-self: flex-start; font-size: 9px; font-weight: 500; padding: 3px 9px; border-radius: var(--radius-btn); background: var(--primary); color: var(--primary-text); }
 
+/* updates */
+.update-status { display: flex; align-items: center; gap: 8px; font-weight: 500; }
+.update-status.ok svg.icon { color: #1a8a4a; }
+.update-status.available svg.icon { color: var(--primary); }
+[data-theme="classic"] .update-status.available svg.icon { color: var(--text); }
+.update-status.error { color: var(--danger); }
+.update-actions { display: flex; gap: 8px; flex-wrap: wrap; }
+.commit-list { list-style: none; margin: 0; padding: 0; border: 1px solid var(--border); border-radius: var(--radius-task); max-height: 240px; overflow-y: auto; }
+.commit-list li { display: flex; flex-direction: column; gap: 2px; padding: 10px 12px; border-top: 1px solid var(--border); }
+.commit-list li:first-child { border-top: none; }
+.commit-msg { overflow-wrap: anywhere; }
+.commit-meta { color: var(--text-faint); font-size: 12px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
+.update-log {
+  margin: 0; padding: 12px; max-height: 220px; overflow: auto;
+  background: var(--input-bg); border-radius: var(--radius-task);
+  font: 12px/1.5 ui-monospace, SFMono-Regular, Menlo, monospace; white-space: pre-wrap; overflow-wrap: anywhere;
+}
+code { font: 13px ui-monospace, SFMono-Regular, Menlo, monospace; background: var(--input-bg); padding: 1px 6px; border-radius: 4px; }
+.spinner { width: 16px; height: 16px; border-radius: 50%; border: 2px solid var(--border-strong); border-top-color: var(--primary); animation: spin .8s linear infinite; flex: none; }
+@keyframes spin { to { transform: rotate(360deg); } }
+
 /* ---------- toasts ---------- */
 
 #toasts { position: fixed; left: 50%; bottom: 24px; transform: translateX(-50%); z-index: 200; display: flex; flex-direction: column; gap: 8px; align-items: center; pointer-events: none; width: calc(100% - 32px); max-width: 420px; }

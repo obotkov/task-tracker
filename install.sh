@@ -11,15 +11,31 @@
 #   APP_PORT=3000              internal port of the Node.js app
 #   BRANCH=main                git branch to install
 #
-# Re-running the script updates the app and keeps all data and passwords.
+# Re-running the script updates the app and keeps all data, passwords and settings
+# (domain, port and branch are taken from the existing installation).
 
 set -euo pipefail
 
-REPO_URL="${REPO_URL:-https://github.com/obotkov/task-tracker.git}"
-BRANCH="${BRANCH:-main}"
 APP_DIR="/opt/task-tracker"
 DATA_DIR="/var/lib/task-tracker"
 APP_USER="tasktracker"
+
+# Keep settings of an existing installation unless overridden explicitly
+if [ -f "$APP_DIR/.env" ]; then
+  prev() { sed -n "s/^$1=//p" "$APP_DIR/.env" | head -n 1; }
+  PREV_ORIGIN="$(prev ORIGIN)"
+  APP_PORT="${APP_PORT:-$(prev PORT)}"
+  BRANCH="${BRANCH:-$(prev BRANCH)}"
+  if [ -z "${DOMAIN:-}" ] && [ -z "${NO_HTTPS:-}" ]; then
+    case "$PREV_ORIGIN" in
+      https://*) DOMAIN="${PREV_ORIGIN#https://}" ;;
+      http://*)  NO_HTTPS=1 ;;
+    esac
+  fi
+fi
+
+REPO_URL="${REPO_URL:-https://github.com/obotkov/task-tracker.git}"
+BRANCH="${BRANCH:-main}"
 APP_PORT="${APP_PORT:-3000}"
 ADMIN_USER="${ADMIN_USER:-admin}"
 NODE_MAJOR=24
@@ -92,6 +108,10 @@ else
   git clone -q --depth 1 --branch "$BRANCH" "$REPO_URL" "$APP_DIR"
 fi
 
+git -C "$APP_DIR" log -1 --format='{"sha":"%H","date":%ct}' > "$APP_DIR/.version"
+REMOTE_URL="$(git -C "$APP_DIR" remote get-url origin)"
+GITHUB_REPO="$(printf '%s' "$REMOTE_URL" | sed -nE 's#^.*github\.com[:/]([^/]+/[^/]+)$#\1#p' | sed 's/\.git$//')"
+
 step "Устанавливаю зависимости"
 (cd "$APP_DIR" && npm ci --omit=dev --no-audit --no-fund --no-update-notifier --loglevel=error)
 
@@ -104,6 +124,9 @@ PORT=${APP_PORT}
 HOST=${APP_HOST}
 ORIGIN=${ORIGIN}
 DATA_DIR=${DATA_DIR}
+BRANCH=${BRANCH}
+REPO=${GITHUB_REPO:-obotkov/task-tracker}
+SELF_UPDATE=1
 EOF
 chown root:"$APP_USER" "$APP_DIR/.env"
 chmod 640 "$APP_DIR/.env"
@@ -133,8 +156,35 @@ ReadWritePaths=${DATA_DIR}
 [Install]
 WantedBy=multi-user.target
 EOF
+
+# Self-update from the web UI: the app (unprivileged) creates DATA_DIR/update-request,
+# this root-owned path unit notices it and runs the update.
+cat > /etc/systemd/system/task-tracker-update.service <<EOF
+[Unit]
+Description=Task Tracker self-update
+
+[Service]
+Type=oneshot
+ExecStartPre=/bin/rm -f ${DATA_DIR}/update-request
+ExecStart=/bin/bash -c 'echo running > ${DATA_DIR}/update.state; if /usr/local/bin/task-tracker update > ${DATA_DIR}/update.log 2>&1; then echo success > ${DATA_DIR}/update.state; else echo failed > ${DATA_DIR}/update.state; fi'
+TimeoutStartSec=30min
+EOF
+cat > /etc/systemd/system/task-tracker-update.path <<EOF
+[Unit]
+Description=Watch for Task Tracker update requests
+
+[Path]
+PathExists=${DATA_DIR}/update-request
+Unit=task-tracker-update.service
+
+[Install]
+WantedBy=multi-user.target
+EOF
+
 systemctl daemon-reload
 systemctl enable -q task-tracker
+systemctl enable -q task-tracker-update.path
+systemctl start task-tracker-update.path
 systemctl restart task-tracker
 
 # ---------- Caddy (HTTPS) ----------
@@ -183,7 +233,12 @@ set -e
 APP_DIR=/opt/task-tracker
 run_cli() { cd "$APP_DIR" && runuser -u tasktracker -- node --disable-warning=ExperimentalWarning server/cli.js "$@"; }
 case "${1:-}" in
-  update)          curl -fsSL https://raw.githubusercontent.com/obotkov/task-tracker/main/install.sh | bash ;;
+  update)
+    BRANCH="$(sed -n 's/^BRANCH=//p' "$APP_DIR/.env" | head -n 1)"
+    BRANCH="${BRANCH:-main}"
+    git -C "$APP_DIR" fetch -q origin "$BRANCH"
+    git -C "$APP_DIR" reset -q --hard "origin/$BRANCH"
+    exec bash "$APP_DIR/install.sh" ;;
   reset-password)  run_cli reset-password "${2:-admin}" ;;
   add-user)        run_cli create-admin "${2:?укажите логин}" ;;
   logs)            journalctl -u task-tracker -f ;;

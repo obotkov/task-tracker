@@ -12,6 +12,7 @@ import {
 
 import { config } from './config.js';
 import { db, tx } from './db.js';
+import { systemRouter } from './system.js';
 import {
   hashPassword, verifyPassword, startSession, endSession, currentUser, requireAuth,
   storeChallenge, takeChallenge, loginAllowed, loginFailed, loginSucceeded,
@@ -376,6 +377,8 @@ api.delete('/cards/:id', (req, res) => {
   removeFile(card.cover);
   res.json({ ok: true });
 });
+
+api.use('/system', systemRouter);
 
 app.use('/api', api);
 app.use('/api', (req, res) => notFound(res));
