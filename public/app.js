@@ -18,6 +18,7 @@ const ICONS = {
   kanban: '<path d="M6 5v11"/><path d="M12 5v6"/><path d="M18 5v14"/>',
   text: '<path d="M15 18H3"/><path d="M17 6H3"/><path d="M21 12H3"/>',
   check: '<path d="M20 6 9 17l-5-5"/>',
+  palette: '<circle cx="13.5" cy="6.5" r=".5" fill="currentColor"/><circle cx="17.5" cy="10.5" r=".5" fill="currentColor"/><circle cx="8.5" cy="7.5" r=".5" fill="currentColor"/><circle cx="6.5" cy="12.5" r=".5" fill="currentColor"/><path d="M12 2C6.5 2 2 6.5 2 12s4.5 10 10 10c.926 0 1.648-.746 1.648-1.688 0-.437-.18-.835-.437-1.125-.29-.289-.438-.652-.438-1.125a1.64 1.64 0 0 1 1.668-1.668h1.996c3.051 0 5.555-2.503 5.555-5.554C21.965 6.012 17.461 2 12 2z"/>',
   upload: '<path d="M12 3v12"/><path d="m17 8-5-5-5 5"/><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/>',
 };
 
@@ -151,17 +152,51 @@ function applyTheme(theme) {
   document.querySelector('meta[name="theme-color"]')?.setAttribute('content', color);
 }
 
+// ---------- board colors ----------
+
+const BOARD_COLORS = [
+  { id: 1, name: 'Жёлтый' }, { id: 2, name: 'Коралловый' }, { id: 3, name: 'Голубой' }, { id: 4, name: 'Тёмно-синий' },
+  { id: 5, name: 'Синий' }, { id: 6, name: 'Коричневый' }, { id: 7, name: 'Зелёный' }, { id: 8, name: 'Серый' },
+];
+
+// Explicit color wins; otherwise a stable automatic accent derived from the id
+const colorAttrs = (b) => (b.color ? { 'data-color': b.color } : { 'data-accent': (b.id % 6) + 1 });
+
+function openColorPicker(anchor, board, onChange) {
+  const pick = async (color) => {
+    closeMenu?.();
+    if (color === (board.color ?? null)) return;
+    try {
+      await api('PATCH', `/api/boards/${board.id}`, { color });
+      board.color = color;
+      onChange();
+    } catch (err) { fail(err); }
+  };
+  openPopover(anchor, h('div', { class: 'menu color-picker', role: 'dialog', 'aria-label': 'Цвет доски' },
+    h('div', { class: 'color-picker-title' }, 'Цвет доски'),
+    h('div', { class: 'swatches' },
+      BOARD_COLORS.map((c) => h('button', {
+        class: 'swatch', 'data-color': c.id, title: c.name, 'aria-label': c.name,
+        'aria-pressed': String(board.color === c.id), onclick: () => pick(c.id),
+      }, board.color === c.id && icon('check')))),
+    h('button', { class: 'color-auto', 'aria-pressed': String(!board.color), onclick: () => pick(null) },
+      h('span', { class: 'swatch-mini', ...colorAttrs({ id: board.id }) }), 'Автоматически')));
+}
+
 // ---------- overlays: menu, modal, confirm ----------
 
 let closeMenu = null;
 
 function openMenu(anchor, items) {
-  closeMenu?.();
-  const menu = h('div', { class: 'menu', role: 'menu' },
+  openPopover(anchor, h('div', { class: 'menu', role: 'menu' },
     items.map((it) => h('button', {
       class: it.danger ? 'danger' : '', role: 'menuitem',
       onclick: () => { closeMenu(); it.action(); },
-    }, icon(it.icon), it.label)));
+    }, icon(it.icon), it.label))));
+}
+
+function openPopover(anchor, menu) {
+  closeMenu?.();
   document.body.append(menu);
   const r = anchor.getBoundingClientRect();
   const left = Math.min(Math.max(8, r.right - menu.offsetWidth), window.innerWidth - menu.offsetWidth - 8);
@@ -404,16 +439,26 @@ async function renderBoards(token) {
   }
 
   grid.append(newTile());
-  for (const b of boards) {
-    grid.append(h('a', { class: 'card board-tile', href: `/b/${b.id}`, 'data-link': true },
-      b.cover
-        ? h('div', { class: 'tile-cover', style: { backgroundImage: `url("${coverUrl(b.cover)}")` } })
-        : h('div', { class: 'tile-cover empty', 'data-accent': (b.id % 6) + 1 }, h('span'), h('span'), h('span')),
-      h('div', { class: 'tile-body' },
-        h('div', { class: 'tile-name' }, b.name),
-        h('div', { class: 'tile-meta' },
-          `${plural(b.column_count, 'столбец', 'столбца', 'столбцов')} · ${plural(b.card_count, 'карточка', 'карточки', 'карточек')}`))));
-  }
+  const drawTile = (b) => {
+    // A chosen color takes priority over the latest card cover
+    const cover = b.cover && !b.color
+      ? h('div', { class: 'tile-cover', style: { backgroundImage: `url("${coverUrl(b.cover)}")` } })
+      : h('div', { class: 'tile-cover empty', ...colorAttrs(b) }, h('span'), h('span'), h('span'));
+    const colorBtn = h('button', {
+      class: 'tile-color-btn', title: 'Цвет доски', 'aria-label': `Цвет доски «${b.name}»`,
+      onclick: () => openColorPicker(colorBtn, b, () => tile.replaceWith(drawTile(b))),
+    }, icon('palette'));
+    const tile = h('div', { class: 'tile-wrap' },
+      h('a', { class: 'card board-tile', href: `/b/${b.id}`, 'data-link': true },
+        cover,
+        h('div', { class: 'tile-body' },
+          h('div', { class: 'tile-name' }, b.name),
+          h('div', { class: 'tile-meta' },
+            `${plural(b.column_count, 'столбец', 'столбца', 'столбцов')} · ${plural(b.card_count, 'карточка', 'карточки', 'карточек')}`))),
+      colorBtn);
+    return tile;
+  };
+  for (const b of boards) grid.append(drawTile(b));
 
   const showPasskeyNotice = passkeysSupported() && state.passkeys.length === 0 && !localStorage.getItem('tt_pk_dismissed');
   const notice = showPasskeyNotice && h('div', { class: 'card notice' },
@@ -503,10 +548,16 @@ function drawBoard() {
     input.select();
   }
 
+  const colorDot = h('button', {
+    class: 'board-color-dot', ...colorAttrs(board), title: 'Цвет доски', 'aria-label': 'Цвет доски',
+    onclick: () => openColorPicker(colorDot, board, drawBoard),
+  });
+
   const menuBtn = h('button', {
     class: 'icon-btn', 'aria-label': 'Действия с доской',
     onclick: () => openMenu(menuBtn, [
       { icon: 'pencil', label: 'Переименовать', action: editTitle },
+      { icon: 'palette', label: 'Цвет доски', action: () => openColorPicker(colorDot, board, drawBoard) },
       {
         icon: 'trash', label: 'Удалить доску', danger: true,
         action: async () => {
@@ -529,7 +580,7 @@ function drawBoard() {
   mount(
     topbar([{ label: 'Доски', href: '/' }, { label: board.name }]),
     h('main', { class: 'board-page' },
-      h('div', { class: 'board-head' }, title, menuBtn),
+      h('div', { class: 'board-head' }, colorDot, title, menuBtn),
       columnsEl));
   columnsEl.scrollLeft = scrollLeft;
 

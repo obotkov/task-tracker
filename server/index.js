@@ -210,7 +210,7 @@ api.use(requireAuth);
 
 api.get('/boards', (req, res) => {
   const boards = db.prepare(`
-    SELECT b.id, b.name, b.created_at,
+    SELECT b.id, b.name, b.color, b.created_at,
       (SELECT COUNT(*) FROM columns c WHERE c.board_id = b.id) AS column_count,
       (SELECT COUNT(*) FROM cards k JOIN columns c ON c.id = k.column_id WHERE c.board_id = b.id) AS card_count,
       (SELECT k.cover FROM cards k JOIN columns c ON c.id = k.column_id
@@ -232,7 +232,7 @@ api.post('/boards', (req, res) => {
 });
 
 function boardPayload(id) {
-  const board = db.prepare('SELECT id, name, created_at FROM boards WHERE id = ?').get(id);
+  const board = db.prepare('SELECT id, name, color, created_at FROM boards WHERE id = ?').get(id);
   if (!board) return null;
   const columns = db.prepare('SELECT id, title, position FROM columns WHERE board_id = ? ORDER BY position, id').all(id);
   const cards = db.prepare(`
@@ -249,11 +249,22 @@ api.get('/boards/:id', (req, res) => {
   board ? res.json(board) : notFound(res);
 });
 
+const BOARD_COLORS = 8; // 1..8, null = automatic
+
 api.patch('/boards/:id', (req, res) => {
-  const name = text(req.body.name, 100);
-  if (!name) return bad(res, 'Укажите название доски');
-  const r = db.prepare('UPDATE boards SET name = ? WHERE id = ?').run(name, req.params.id);
-  r.changes ? res.json({ ok: true }) : notFound(res);
+  const board = db.prepare('SELECT * FROM boards WHERE id = ?').get(req.params.id);
+  if (!board) return notFound(res);
+  let { name, color } = board;
+  if (req.body.name !== undefined) {
+    name = text(req.body.name, 100);
+    if (!name) return bad(res, 'Укажите название доски');
+  }
+  if (req.body.color !== undefined) {
+    color = req.body.color === null ? null : Number(req.body.color);
+    if (color !== null && !(Number.isInteger(color) && color >= 1 && color <= BOARD_COLORS)) return bad(res, 'Неизвестный цвет');
+  }
+  db.prepare('UPDATE boards SET name = ?, color = ? WHERE id = ?').run(name, color, board.id);
+  res.json({ ok: true, name, color });
 });
 
 api.delete('/boards/:id', (req, res) => {

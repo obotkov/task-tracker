@@ -61,6 +61,8 @@ db.exec(`
 
 // Migrations for databases created by earlier versions
 const userColumns = db.prepare('PRAGMA table_info(users)').all().map((c) => c.name);
+const boardColumns = db.prepare('PRAGMA table_info(boards)').all().map((c) => c.name);
+if (!boardColumns.includes('color')) db.exec('ALTER TABLE boards ADD COLUMN color INTEGER');
 if (!userColumns.includes('theme')) db.exec(`ALTER TABLE users ADD COLUMN theme TEXT NOT NULL DEFAULT 'paper'`);
 
 export function tx(fn) {
