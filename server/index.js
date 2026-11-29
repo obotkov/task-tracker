@@ -1,0 +1,393 @@
+import express from 'express';
+import multer from 'multer';
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
+import {
+  generateRegistrationOptions,
+  verifyRegistrationResponse,
+  generateAuthenticationOptions,
+  verifyAuthenticationResponse,
+} from '@simplewebauthn/server';
+
+import { config } from './config.js';
+import { db, tx } from './db.js';
+import {
+  hashPassword, verifyPassword, startSession, endSession, currentUser, requireAuth,
+  storeChallenge, takeChallenge, loginAllowed, loginFailed, loginSucceeded,
+} from './auth.js';
+
+const app = express();
+app.disable('x-powered-by');
+app.set('trust proxy', 'loopback');
+app.use(express.json({ limit: '100kb' }));
+
+app.use((req, res, next) => {
+  res.set('X-Content-Type-Options', 'nosniff');
+  res.set('Referrer-Policy', 'same-origin');
+  res.set('X-Frame-Options', 'DENY');
+  next();
+});
+
+// CSRF guard: every state-changing API call must carry a custom header,
+// which cross-site forms cannot set. Cookies are also SameSite=Lax.
+app.use('/api', (req, res, next) => {
+  if (req.method !== 'GET' && req.get('X-Requested-With') !== 'tracker') {
+    return res.status(403).json({ error: 'Forbidden' });
+  }
+  next();
+});
+
+const text = (v, max = 200) => String(v ?? '').trim().slice(0, max);
+const bad = (res, msg) => res.status(400).json({ error: msg });
+const notFound = (res) => res.status(404).json({ error: 'Не найдено' });
+
+// ---------- uploads ----------
+
+const IMAGE_TYPES = {
+  'image/jpeg': '.jpg', 'image/png': '.png', 'image/webp': '.webp',
+  'image/gif': '.gif', 'image/avif': '.avif',
+};
+
+const upload = multer({
+  storage: multer.diskStorage({
+    destination: config.uploadsDir,
+    filename: (req, file, cb) => cb(null, crypto.randomBytes(16).toString('hex') + IMAGE_TYPES[file.mimetype]),
+  }),
+  limits: { fileSize: config.maxUploadMb * 1024 * 1024, files: 1 },
+  fileFilter: (req, file, cb) => {
+    if (IMAGE_TYPES[file.mimetype]) cb(null, true);
+    else cb(new Error('Можно загрузить только изображение (JPG, PNG, WebP, GIF, AVIF)'));
+  },
+});
+
+const uploadCover = (req, res, next) => upload.single('cover')(req, res, (err) => {
+  if (!err) return next();
+  if (err.code === 'LIMIT_FILE_SIZE') return bad(res, `Файл больше ${config.maxUploadMb} МБ`);
+  bad(res, err.message);
+});
+
+function removeFile(name) {
+  if (!name) return;
+  fs.rm(path.join(config.uploadsDir, path.basename(name)), { force: true }, () => {});
+}
+
+// ---------- auth ----------
+
+app.get('/api/health', (req, res) => res.json({ ok: true }));
+
+app.post('/api/login', (req, res) => {
+  if (!loginAllowed(req.ip)) return res.status(429).json({ error: 'Слишком много попыток. Попробуйте через 15 минут.' });
+  const username = text(req.body.username, 100);
+  const password = String(req.body.password ?? '');
+  const user = db.prepare('SELECT * FROM users WHERE username = ?').get(username);
+  if (!user || !verifyPassword(password, user.password_hash)) {
+    loginFailed(req.ip);
+    return res.status(401).json({ error: 'Неверный логин или пароль' });
+  }
+  loginSucceeded(req.ip);
+  startSession(res, user.id);
+  res.json({ ok: true });
+});
+
+app.post('/api/logout', (req, res) => {
+  endSession(req, res);
+  res.json({ ok: true });
+});
+
+app.get('/api/me', requireAuth, (req, res) => {
+  const passkeys = db.prepare(
+    'SELECT id, name, created_at, last_used_at FROM passkeys WHERE user_id = ? ORDER BY created_at'
+  ).all(req.user.id);
+  res.json({ user: req.user, passkeys });
+});
+
+app.post('/api/password', requireAuth, (req, res) => {
+  const user = db.prepare('SELECT * FROM users WHERE id = ?').get(req.user.id);
+  if (!verifyPassword(String(req.body.current ?? ''), user.password_hash)) return bad(res, 'Текущий пароль неверный');
+  const next = String(req.body.next ?? '');
+  if (next.length < 8) return bad(res, 'Новый пароль должен быть не короче 8 символов');
+  db.prepare('UPDATE users SET password_hash = ? WHERE id = ?').run(hashPassword(next), user.id);
+  res.json({ ok: true });
+});
+
+// ---------- passkeys ----------
+
+app.post('/api/passkeys/register/options', requireAuth, async (req, res) => {
+  const existing = db.prepare('SELECT id, transports FROM passkeys WHERE user_id = ?').all(req.user.id);
+  const options = await generateRegistrationOptions({
+    rpName: config.rpName,
+    rpID: config.rpID,
+    userName: req.user.username,
+    userID: new TextEncoder().encode(`user-${req.user.id}`),
+    attestationType: 'none',
+    excludeCredentials: existing.map((p) => ({ id: p.id, transports: p.transports ? JSON.parse(p.transports) : undefined })),
+    authenticatorSelection: { residentKey: 'required', userVerification: 'preferred' },
+  });
+  storeChallenge(res, options.challenge, req.user.id);
+  res.json(options);
+});
+
+app.post('/api/passkeys/register/verify', requireAuth, async (req, res) => {
+  const pending = takeChallenge(req, res);
+  if (!pending || pending.userId !== req.user.id) return bad(res, 'Сессия регистрации истекла, попробуйте ещё раз');
+  try {
+    const { verified, registrationInfo } = await verifyRegistrationResponse({
+      response: req.body.response,
+      expectedChallenge: pending.challenge,
+      expectedOrigin: config.origin,
+      expectedRPID: config.rpID,
+      requireUserVerification: false,
+    });
+    if (!verified) return bad(res, 'Не удалось проверить passkey');
+    const { credential } = registrationInfo;
+    db.prepare(`INSERT INTO passkeys (id, user_id, public_key, counter, transports, name) VALUES (?, ?, ?, ?, ?, ?)`)
+      .run(
+        credential.id, req.user.id, Buffer.from(credential.publicKey), credential.counter,
+        JSON.stringify(credential.transports || []), text(req.body.name, 60) || 'Passkey',
+      );
+    res.json({ ok: true });
+  } catch (err) {
+    bad(res, err.message);
+  }
+});
+
+app.delete('/api/passkeys/:id', requireAuth, (req, res) => {
+  db.prepare('DELETE FROM passkeys WHERE id = ? AND user_id = ?').run(req.params.id, req.user.id);
+  res.json({ ok: true });
+});
+
+app.post('/api/passkeys/login/options', async (req, res) => {
+  const options = await generateAuthenticationOptions({ rpID: config.rpID, userVerification: 'preferred' });
+  storeChallenge(res, options.challenge);
+  res.json(options);
+});
+
+app.post('/api/passkeys/login/verify', async (req, res) => {
+  const pending = takeChallenge(req, res);
+  if (!pending) return bad(res, 'Сессия входа истекла, попробуйте ещё раз');
+  const response = req.body.response;
+  const passkey = response?.id && db.prepare('SELECT * FROM passkeys WHERE id = ?').get(response.id);
+  if (!passkey) return res.status(401).json({ error: 'Этот passkey не зарегистрирован' });
+  try {
+    const { verified, authenticationInfo } = await verifyAuthenticationResponse({
+      response,
+      expectedChallenge: pending.challenge,
+      expectedOrigin: config.origin,
+      expectedRPID: config.rpID,
+      requireUserVerification: false,
+      credential: {
+        id: passkey.id,
+        publicKey: new Uint8Array(passkey.public_key),
+        counter: passkey.counter,
+        transports: passkey.transports ? JSON.parse(passkey.transports) : undefined,
+      },
+    });
+    if (!verified) return res.status(401).json({ error: 'Не удалось проверить passkey' });
+    db.prepare('UPDATE passkeys SET counter = ?, last_used_at = unixepoch() WHERE id = ?')
+      .run(authenticationInfo.newCounter, passkey.id);
+    startSession(res, passkey.user_id);
+    res.json({ ok: true });
+  } catch (err) {
+    res.status(401).json({ error: err.message });
+  }
+});
+
+// ---------- boards ----------
+
+const api = express.Router();
+api.use(requireAuth);
+
+api.get('/boards', (req, res) => {
+  const boards = db.prepare(`
+    SELECT b.id, b.name, b.created_at,
+      (SELECT COUNT(*) FROM columns c WHERE c.board_id = b.id) AS column_count,
+      (SELECT COUNT(*) FROM cards k JOIN columns c ON c.id = k.column_id WHERE c.board_id = b.id) AS card_count,
+      (SELECT k.cover FROM cards k JOIN columns c ON c.id = k.column_id
+         WHERE c.board_id = b.id AND k.cover IS NOT NULL ORDER BY k.created_at DESC LIMIT 1) AS cover
+    FROM boards b ORDER BY b.created_at DESC, b.id DESC
+  `).all();
+  res.json(boards);
+});
+
+api.post('/boards', (req, res) => {
+  const name = text(req.body.name, 100);
+  if (!name) return bad(res, 'Укажите название доски');
+  const id = tx(() => {
+    const { lastInsertRowid } = db.prepare('INSERT INTO boards (name) VALUES (?)').run(name);
+    db.prepare('INSERT INTO columns (board_id, title, position) VALUES (?, ?, 0)').run(lastInsertRowid, 'Задачи');
+    return Number(lastInsertRowid);
+  });
+  res.status(201).json({ id, name });
+});
+
+function boardPayload(id) {
+  const board = db.prepare('SELECT id, name, created_at FROM boards WHERE id = ?').get(id);
+  if (!board) return null;
+  const columns = db.prepare('SELECT id, title, position FROM columns WHERE board_id = ? ORDER BY position, id').all(id);
+  const cards = db.prepare(`
+    SELECT k.id, k.column_id, k.title, k.description, k.cover, k.position, k.created_at
+    FROM cards k JOIN columns c ON c.id = k.column_id
+    WHERE c.board_id = ? ORDER BY k.position, k.id
+  `).all(id);
+  for (const col of columns) col.cards = cards.filter((k) => k.column_id === col.id);
+  return { ...board, columns };
+}
+
+api.get('/boards/:id', (req, res) => {
+  const board = boardPayload(req.params.id);
+  board ? res.json(board) : notFound(res);
+});
+
+api.patch('/boards/:id', (req, res) => {
+  const name = text(req.body.name, 100);
+  if (!name) return bad(res, 'Укажите название доски');
+  const r = db.prepare('UPDATE boards SET name = ? WHERE id = ?').run(name, req.params.id);
+  r.changes ? res.json({ ok: true }) : notFound(res);
+});
+
+api.delete('/boards/:id', (req, res) => {
+  const covers = db.prepare(`
+    SELECT k.cover FROM cards k JOIN columns c ON c.id = k.column_id WHERE c.board_id = ? AND k.cover IS NOT NULL
+  `).all(req.params.id);
+  const r = db.prepare('DELETE FROM boards WHERE id = ?').run(req.params.id);
+  covers.forEach((c) => removeFile(c.cover));
+  r.changes ? res.json({ ok: true }) : notFound(res);
+});
+
+// ---------- columns ----------
+
+api.post('/boards/:id/columns', (req, res) => {
+  const title = text(req.body.title, 100);
+  if (!title) return bad(res, 'Укажите заголовок столбца');
+  if (!db.prepare('SELECT 1 FROM boards WHERE id = ?').get(req.params.id)) return notFound(res);
+  const { pos } = db.prepare('SELECT COALESCE(MAX(position), -1) + 1 AS pos FROM columns WHERE board_id = ?').get(req.params.id);
+  const { lastInsertRowid } = db.prepare('INSERT INTO columns (board_id, title, position) VALUES (?, ?, ?)')
+    .run(req.params.id, title, pos);
+  res.status(201).json({ id: Number(lastInsertRowid), title, position: pos, cards: [] });
+});
+
+api.patch('/columns/:id', (req, res) => {
+  const title = text(req.body.title, 100);
+  if (!title) return bad(res, 'Укажите заголовок столбца');
+  const r = db.prepare('UPDATE columns SET title = ? WHERE id = ?').run(title, req.params.id);
+  r.changes ? res.json({ ok: true }) : notFound(res);
+});
+
+api.post('/columns/:id/move', (req, res) => {
+  const col = db.prepare('SELECT * FROM columns WHERE id = ?').get(req.params.id);
+  if (!col) return notFound(res);
+  tx(() => {
+    const ids = db.prepare('SELECT id FROM columns WHERE board_id = ? AND id != ? ORDER BY position, id')
+      .all(col.board_id, col.id).map((r) => r.id);
+    const index = Math.max(0, Math.min(ids.length, Number(req.body.index) || 0));
+    ids.splice(index, 0, col.id);
+    const upd = db.prepare('UPDATE columns SET position = ? WHERE id = ?');
+    ids.forEach((id, i) => upd.run(i, id));
+  });
+  res.json({ ok: true });
+});
+
+api.delete('/columns/:id', (req, res) => {
+  const covers = db.prepare('SELECT cover FROM cards WHERE column_id = ? AND cover IS NOT NULL').all(req.params.id);
+  const r = db.prepare('DELETE FROM columns WHERE id = ?').run(req.params.id);
+  covers.forEach((c) => removeFile(c.cover));
+  r.changes ? res.json({ ok: true }) : notFound(res);
+});
+
+// ---------- cards ----------
+
+api.post('/columns/:id/cards', uploadCover, (req, res) => {
+  const title = text(req.body.title, 300);
+  if (!title) {
+    if (req.file) removeFile(req.file.filename);
+    return bad(res, 'Укажите заголовок карточки');
+  }
+  if (!db.prepare('SELECT 1 FROM columns WHERE id = ?').get(req.params.id)) {
+    if (req.file) removeFile(req.file.filename);
+    return notFound(res);
+  }
+  const { pos } = db.prepare('SELECT COALESCE(MAX(position), -1) + 1 AS pos FROM cards WHERE column_id = ?').get(req.params.id);
+  const cover = req.file?.filename || null;
+  const { lastInsertRowid } = db.prepare('INSERT INTO cards (column_id, title, cover, position) VALUES (?, ?, ?, ?)')
+    .run(req.params.id, title, cover, pos);
+  res.status(201).json(db.prepare('SELECT * FROM cards WHERE id = ?').get(lastInsertRowid));
+});
+
+api.patch('/cards/:id', (req, res) => {
+  const card = db.prepare('SELECT * FROM cards WHERE id = ?').get(req.params.id);
+  if (!card) return notFound(res);
+  const title = req.body.title !== undefined ? text(req.body.title, 300) : card.title;
+  const description = req.body.description !== undefined ? text(req.body.description, 10000) : card.description;
+  if (!title) return bad(res, 'Заголовок не может быть пустым');
+  db.prepare('UPDATE cards SET title = ?, description = ? WHERE id = ?').run(title, description, card.id);
+  res.json(db.prepare('SELECT * FROM cards WHERE id = ?').get(card.id));
+});
+
+api.post('/cards/:id/move', (req, res) => {
+  const card = db.prepare('SELECT k.*, c.board_id FROM cards k JOIN columns c ON c.id = k.column_id WHERE k.id = ?').get(req.params.id);
+  if (!card) return notFound(res);
+  const target = db.prepare('SELECT * FROM columns WHERE id = ?').get(req.body.column_id);
+  if (!target || target.board_id !== card.board_id) return bad(res, 'Неверный столбец');
+  tx(() => {
+    const ids = db.prepare('SELECT id FROM cards WHERE column_id = ? AND id != ? ORDER BY position, id')
+      .all(target.id, card.id).map((r) => r.id);
+    const index = Math.max(0, Math.min(ids.length, Number(req.body.index) || 0));
+    ids.splice(index, 0, card.id);
+    const upd = db.prepare('UPDATE cards SET column_id = ?, position = ? WHERE id = ?');
+    ids.forEach((id, i) => upd.run(target.id, i, id));
+  });
+  res.json({ ok: true });
+});
+
+api.post('/cards/:id/cover', uploadCover, (req, res) => {
+  const card = db.prepare('SELECT * FROM cards WHERE id = ?').get(req.params.id);
+  if (!card) {
+    if (req.file) removeFile(req.file.filename);
+    return notFound(res);
+  }
+  if (!req.file) return bad(res, 'Выберите изображение');
+  db.prepare('UPDATE cards SET cover = ? WHERE id = ?').run(req.file.filename, card.id);
+  removeFile(card.cover);
+  res.json(db.prepare('SELECT * FROM cards WHERE id = ?').get(card.id));
+});
+
+api.delete('/cards/:id/cover', (req, res) => {
+  const card = db.prepare('SELECT * FROM cards WHERE id = ?').get(req.params.id);
+  if (!card) return notFound(res);
+  db.prepare('UPDATE cards SET cover = NULL WHERE id = ?').run(card.id);
+  removeFile(card.cover);
+  res.json(db.prepare('SELECT * FROM cards WHERE id = ?').get(card.id));
+});
+
+api.delete('/cards/:id', (req, res) => {
+  const card = db.prepare('SELECT * FROM cards WHERE id = ?').get(req.params.id);
+  if (!card) return notFound(res);
+  db.prepare('DELETE FROM cards WHERE id = ?').run(card.id);
+  removeFile(card.cover);
+  res.json({ ok: true });
+});
+
+app.use('/api', api);
+app.use('/api', (req, res) => notFound(res));
+
+// ---------- static ----------
+
+app.use('/uploads', requireAuth, express.static(config.uploadsDir, { maxAge: '30d', immutable: true, fallthrough: false }));
+app.get('/vendor/webauthn.js', (req, res) =>
+  res.sendFile(path.join(config.root, 'node_modules/@simplewebauthn/browser/dist/bundle/index.umd.min.js')));
+app.use(express.static(path.join(config.root, 'public'), { index: 'index.html' }));
+app.get('/{*splat}', (req, res) => res.sendFile(path.join(config.root, 'public/index.html')));
+
+app.use((err, req, res, next) => {
+  console.error(err);
+  res.status(err.status || 500).json({ error: err.status === 404 ? 'Не найдено' : 'Внутренняя ошибка сервера' });
+});
+
+const userCount = db.prepare('SELECT COUNT(*) AS n FROM users').get().n;
+app.listen(config.port, config.host, () => {
+  console.log(`Task Tracker listening on http://${config.host}:${config.port} (public origin: ${config.origin})`);
+  if (!userCount) console.log('No users yet — run: npm run create-admin');
+});
+
+export { currentUser };
