@@ -171,7 +171,11 @@ const BOARD_COLORS = [
 ];
 
 // Explicit color wins; otherwise a stable automatic accent derived from the id
-const colorAttrs = (b) => (b.color ? { 'data-color': b.color } : { 'data-accent': (b.id % 6) + 1 });
+const isCustomColor = (c) => typeof c === 'string' && /^#[0-9a-f]{6}$/i.test(c);
+const colorAttrs = (b) => {
+  if (isCustomColor(b.color)) return { 'data-color': 'custom', style: `--c: ${b.color}` };
+  return b.color ? { 'data-color': b.color } : { 'data-accent': (b.id % 6) + 1 };
+};
 
 function openColorPicker(anchor, board, onChange) {
   const pick = async (color) => {
@@ -190,8 +194,58 @@ function openColorPicker(anchor, board, onChange) {
         class: 'swatch', 'data-color': c.id, title: c.name, 'aria-label': c.name,
         'aria-pressed': String(board.color === c.id), onclick: () => pick(c.id),
       }, board.color === c.id && icon('check')))),
+    customColorRow(board, pick),
     h('button', { class: 'color-auto', 'aria-pressed': String(!board.color), onclick: () => pick(null) },
       h('span', { class: 'swatch-mini', ...colorAttrs({ id: board.id }) }), 'Автоматически')));
+}
+
+// «Свой цвет»: native color picker plus a hex field
+function customColorRow(board, pick) {
+  const current = isCustomColor(board.color) ? board.color : '';
+  const native = h('input', { type: 'color', class: 'custom-native', value: current || '#7c5cff', 'aria-label': 'Выбрать свой цвет' });
+  const swatch = h('label', {
+    class: `custom-swatch${current ? ' filled' : ''}`, title: 'Выбрать свой цвет',
+    style: current ? `--c: ${current}` : null, 'aria-pressed': String(Boolean(current)),
+  }, native, !current && icon('plus'));
+  const hex = h('input', {
+    class: 'input custom-hex', value: current, placeholder: '#7c5cff', maxlength: 7, spellcheck: 'false',
+    'aria-label': 'Цвет в формате HEX', autocomplete: 'off',
+  });
+  const preview = (value) => {
+    swatch.classList.add('filled');
+    swatch.style.setProperty('--c', value);
+    swatch.querySelector('svg')?.remove();
+  };
+  const normalizeHex = (v) => {
+    let s = v.trim().replace(/^#?/, '#').toLowerCase();
+    if (/^#[0-9a-f]{3}$/.test(s)) s = `#${[...s.slice(1)].map((ch) => ch + ch).join('')}`;
+    return /^#[0-9a-f]{6}$/.test(s) ? s : null;
+  };
+  native.addEventListener('input', () => { hex.value = native.value; preview(native.value); });
+  native.addEventListener('change', () => pick(native.value));
+  hex.addEventListener('input', () => {
+    const v = normalizeHex(hex.value);
+    hex.classList.toggle('invalid', Boolean(hex.value.trim()) && !v);
+    if (v) { preview(v); native.value = v; }
+  });
+  hex.addEventListener('keydown', (e) => {
+    if (e.key !== 'Enter') return;
+    e.preventDefault();
+    const v = normalizeHex(hex.value);
+    if (v) pick(v);
+    else hex.classList.add('invalid');
+  });
+  const apply = h('button', {
+    class: 'btn btn-secondary btn-sm custom-apply', type: 'button',
+    onclick: () => {
+      const v = normalizeHex(hex.value);
+      if (v) pick(v);
+      else { hex.classList.add('invalid'); hex.focus(); }
+    },
+  }, 'OK');
+  return h('div', { class: 'custom-color' },
+    h('div', { class: 'custom-color-label' }, 'Свой цвет'),
+    h('div', { class: 'custom-color-row' }, swatch, hex, apply));
 }
 
 // ---------- overlays: menu, modal, confirm ----------

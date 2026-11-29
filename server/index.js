@@ -249,7 +249,7 @@ api.get('/boards/:id', (req, res) => {
   board ? res.json(board) : notFound(res);
 });
 
-const BOARD_COLORS = 8; // 1..8, null = automatic
+const BOARD_COLORS = 8; // preset 1..8, a custom '#rrggbb', or null = automatic
 
 api.patch('/boards/:id', (req, res) => {
   const board = db.prepare('SELECT * FROM boards WHERE id = ?').get(req.params.id);
@@ -260,8 +260,11 @@ api.patch('/boards/:id', (req, res) => {
     if (!name) return bad(res, 'Укажите название доски');
   }
   if (req.body.color !== undefined) {
-    color = req.body.color === null ? null : Number(req.body.color);
-    if (color !== null && !(Number.isInteger(color) && color >= 1 && color <= BOARD_COLORS)) return bad(res, 'Неизвестный цвет');
+    const raw = req.body.color;
+    if (raw === null) color = null;
+    else if (typeof raw === 'string' && /^#[0-9a-f]{6}$/i.test(raw)) color = raw.toLowerCase();
+    else if (Number.isInteger(Number(raw)) && Number(raw) >= 1 && Number(raw) <= BOARD_COLORS) color = Number(raw);
+    else return bad(res, 'Неизвестный цвет');
   }
   db.prepare('UPDATE boards SET name = ?, color = ? WHERE id = ?').run(name, color, board.id);
   res.json({ ok: true, name, color });
