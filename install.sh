@@ -37,7 +37,14 @@ export DEBIAN_FRONTEND=noninteractive
 # Ubuntu's needrestart: restart services automatically instead of asking, and keep quiet
 export NEEDRESTART_MODE=a NEEDRESTART_SUSPEND=1
 
-apt_quiet() { apt-get -qq -o Dpkg::Use-Pty=0 "$@" >/dev/null; }
+APT_LOG="$(mktemp)"
+trap 'rm -f "$APT_LOG"' EXIT
+apt_quiet() {
+  if ! apt-get -qq -o Dpkg::Use-Pty=0 "$@" >"$APT_LOG" 2>&1; then
+    cat "$APT_LOG" >&2
+    die "apt-get $* завершился с ошибкой"
+  fi
+}
 
 # ---------- base packages ----------
 step "Устанавливаю системные пакеты"
