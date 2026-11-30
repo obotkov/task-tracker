@@ -37,6 +37,8 @@ const ICONS = {
   monitor: '<rect width="20" height="14" x="2" y="3" rx="2"/><path d="M8 21h8"/><path d="M12 17v4"/>',
   chevronLeft: '<path d="m15 18-6-6 6-6"/>',
   archive: '<rect width="20" height="5" x="2" y="3" rx="1"/><path d="M4 8v11a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8"/><path d="M10 12h4"/>',
+  calendar: '<path d="M8 2v4"/><path d="M16 2v4"/><rect width="18" height="18" x="3" y="4" rx="2"/><path d="M3 10h18"/>',
+  gantt: '<path d="M3 3v16a2 2 0 0 0 2 2h16"/><path d="M7 7h7"/><path d="M11 12h8"/><path d="M8 17h5"/>',
   upload: '<path d="M12 3v12"/><path d="m17 8-5-5-5 5"/><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/>',
 };
 
@@ -637,7 +639,7 @@ async function renderBoard(id, token) {
     return fail(err);
   }
   if (token !== routeToken) return;
-  if (boardUi.board?.id !== board.id) Object.assign(boardUi, { composerColumn: null, composerDraft: '', composerFile: null });
+  if (boardUi.board?.id !== board.id) Object.assign(boardUi, { composerColumn: null, composerDraft: '', composerFile: null, ganttScroll: undefined });
   boardUi.board = board;
   drawBoard();
 }
@@ -706,19 +708,41 @@ function drawBoard() {
     ]),
   }, icon('more'));
 
+  const view = boardView(board.id);
+  const viewSwitch = h('div', { class: 'segmented board-view-switch', role: 'radiogroup', 'aria-label': 'Вид доски' },
+    [{ id: 'board', name: 'Доска', icon: 'kanban' }, { id: 'gantt', name: 'Гант', icon: 'gantt' }].map((v) => h('button', {
+      class: 'segment', role: 'radio', 'aria-checked': String(v.id === view),
+      onclick: () => {
+        if (v.id === view) return;
+        try { localStorage.setItem(`tt_view_${board.id}`, v.id); } catch {}
+        boardUi.ganttScroll = undefined;
+        drawBoard();
+      },
+    }, icon(v.icon), v.name)));
+  const head = h('div', { class: 'board-head' }, colorDot, title, menuBtn, h('span', { class: 'spacer' }), viewSwitch);
+
+  if (view === 'gantt') {
+    mount(
+      topbar([{ label: 'Доски', href: '/' }, { label: board.name }]),
+      h('main', { class: 'board-page' }, head, drawGantt(board)));
+    return;
+  }
+
   const columnsEl = h('div', { class: `columns${labelsExpanded ? ' labels-expanded' : ''}` },
     board.columns.map(drawColumn),
     drawNewColumn());
 
   mount(
     topbar([{ label: 'Доски', href: '/' }, { label: board.name }]),
-    h('main', { class: 'board-page' },
-      h('div', { class: 'board-head' }, colorDot, title, menuBtn),
-      columnsEl));
+    h('main', { class: 'board-page' }, head, columnsEl));
   columnsEl.scrollLeft = scrollLeft;
 
   const composer = columnsEl.querySelector('.composer textarea');
   if (composer) composer.focus();
+}
+
+function boardView(boardId) {
+  try { return localStorage.getItem(`tt_view_${boardId}`) === 'gantt' ? 'gantt' : 'board'; } catch { return 'board'; }
 }
 
 function drawColumn(col, index) {
@@ -882,10 +906,11 @@ function drawTask(card) {
 }
 
 function taskMeta(card) {
-  if (!card.description) return null;
-  const progress = taskProgress(card.description);
+  if (!card.description && !card.start_date && !card.due_date) return null;
+  const progress = card.description && taskProgress(card.description);
   return h('div', { class: 'task-meta' },
-    h('span', { title: 'Есть описание' }, icon('text')),
+    dateBadge(card),
+    card.description && h('span', { title: 'Есть описание' }, icon('text')),
     progress && h('span', { class: `task-progress${progress.done === progress.total ? ' done' : ''}`, title: 'Чек-лист' },
       icon('checklist'), `${progress.done}/${progress.total}`));
 }
@@ -1204,6 +1229,295 @@ function openArchive(board) {
       h('div', { class: 'archive-foot' }, clearBtn)),
   ]);
   load();
+}
+
+// ---------- dates ----------
+// Cards store calendar days as 'YYYY-MM-DD'; all math is done in UTC days.
+
+const DAY_MS = 86400000;
+const pad2 = (n) => String(n).padStart(2, '0');
+const parseDay = (s) => Date.UTC(+s.slice(0, 4), +s.slice(5, 7) - 1, +s.slice(8, 10));
+const toDay = (t) => new Date(t).toISOString().slice(0, 10);
+const addDays = (s, n) => toDay(parseDay(s) + n * DAY_MS);
+const diffDays = (a, b) => Math.round((parseDay(b) - parseDay(a)) / DAY_MS);
+const todayStr = () => { const d = new Date(); return `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}`; };
+const weekdayMon0 = (s) => (new Date(parseDay(s)).getUTCDay() + 6) % 7;
+
+function fmtDay(s, forceYear = false) {
+  const sameYear = s.slice(0, 4) === todayStr().slice(0, 4);
+  return new Date(parseDay(s)).toLocaleDateString('ru-RU', {
+    day: 'numeric', month: 'short', timeZone: 'UTC', ...(forceYear || !sameYear ? { year: 'numeric' } : {}),
+  }).replace(' г.', '');
+}
+
+function dateRangeText(card) {
+  const { start_date: s, due_date: e } = card;
+  if (s && e) return s === e ? fmtDay(e) : `${fmtDay(s)} – ${fmtDay(e)}`;
+  if (e) return `до ${fmtDay(e)}`;
+  if (s) return `с ${fmtDay(s)}`;
+  return '';
+}
+
+function dueStatus(card) {
+  if (!card.due_date) return '';
+  const left = diffDays(todayStr(), card.due_date);
+  if (left < 0) return 'overdue';
+  if (left <= 1) return 'soon';
+  return '';
+}
+
+function dateBadge(card) {
+  if (!card.start_date && !card.due_date) return null;
+  const status = dueStatus(card);
+  const title = status === 'overdue' ? 'Срок прошёл' : status === 'soon' ? 'Срок скоро' : 'Даты';
+  return h('span', { class: `task-date ${status}`, title }, icon('calendar'), dateRangeText(card));
+}
+
+// «Даты» block in the card dialog
+function cardDatesSection(card, save) {
+  const start = h('input', { type: 'date', class: 'input date-input', value: card.start_date || '', 'aria-label': 'Дата начала' });
+  const due = h('input', { type: 'date', class: 'input date-input', value: card.due_date || '', 'aria-label': 'Срок' });
+  const clear = h('button', { class: 'btn btn-ghost btn-sm', type: 'button', onclick: () => commit(null, null) }, 'Очистить');
+  const sync = () => {
+    start.value = card.start_date || '';
+    due.value = card.due_date || '';
+    clear.hidden = !card.start_date && !card.due_date;
+    due.min = card.start_date || '';
+    start.max = card.due_date || '';
+  };
+  async function commit(s, e) {
+    try { await save({ start_date: s, due_date: e }); } catch (err) { fail(err); }
+    sync();
+  }
+  start.addEventListener('change', () => {
+    const s = start.value || null;
+    let e = due.value || null;
+    if (s && e && s > e) e = s; // keep the range valid
+    commit(s, e);
+  });
+  due.addEventListener('change', () => {
+    const e = due.value || null;
+    let s = start.value || null;
+    if (s && e && s > e) s = e;
+    commit(s, e);
+  });
+  sync();
+  return h('div', { class: 'card-dates-section' },
+    h('div', { class: 'card-dates-head' }, h('label', {}, 'Даты'), clear),
+    h('div', { class: 'card-dates' },
+      h('div', { class: 'field' }, h('span', { class: 'date-caption' }, 'Начало'), start),
+      h('span', { class: 'date-dash' }, '—'),
+      h('div', { class: 'field' }, h('span', { class: 'date-caption' }, 'Срок'), due)));
+}
+
+// ---------- gantt ----------
+
+const GANTT_ZOOMS = [
+  { id: 'day', name: 'Дни', width: 36, span: 2, pad: 7 },
+  { id: 'week', name: 'Недели', width: 16, span: 6, pad: 21 },
+  { id: 'month', name: 'Месяцы', width: 5, span: 13, pad: 60 },
+];
+let ganttZoom = (() => { try { return localStorage.getItem('tt_gantt_zoom') || 'day'; } catch { return 'day'; } })();
+const MONTHS = ['январь', 'февраль', 'март', 'апрель', 'май', 'июнь', 'июль', 'август', 'сентябрь', 'октябрь', 'ноябрь', 'декабрь'];
+
+function drawGantt(board) {
+  const zoom = GANTT_ZOOMS.find((z) => z.id === ganttZoom) || GANTT_ZOOMS[0];
+  const W = zoom.width;
+  const LEFT = window.matchMedia('(max-width: 640px)').matches ? 150 : 260;
+  const today = todayStr();
+  const range = (c) => [c.start_date || c.due_date, c.due_date || c.start_date];
+
+  // Visible range: all dated cards plus today, padded, and at least the screen width
+  let min = today;
+  let max = today;
+  for (const col of board.columns) for (const c of col.cards) {
+    if (!c.start_date && !c.due_date) continue;
+    const [s, e] = range(c);
+    if (s < min) min = s;
+    if (e > max) max = e;
+  }
+  let first = addDays(min, -zoom.pad);
+  if (zoom.id !== 'day') first = addDays(first, -weekdayMon0(first)); // start on a Monday
+  const minDays = Math.ceil((window.innerWidth - LEFT) / W) + 7;
+  const days = Math.max(diffDays(first, addDays(max, zoom.pad * 2)) + 1, minDays);
+  const xOf = (day) => diffDays(first, day) * W;
+
+  // ----- header -----
+  const months = [];
+  const dayCells = [];
+  for (let i = 0; i < days; i++) {
+    const d = addDays(first, i);
+    if (i === 0 || d.endsWith('-01')) {
+      // Segment spans the whole month so its label can stick to the left edge while scrolling
+      let len = 1;
+      while (i + len < days && !addDays(d, len).endsWith('-01')) len++;
+      months.push(h('div', { class: 'gantt-month', style: `left:${i * W}px;width:${len * W}px` },
+        h('span', {}, zoom.id === 'month' ? `${MONTHS[+d.slice(5, 7) - 1].slice(0, 3)} ${d.slice(2, 4)}` : `${MONTHS[+d.slice(5, 7) - 1]} ${d.slice(0, 4)}`)));
+    }
+    const wd = weekdayMon0(d);
+    if (zoom.id === 'day' || (zoom.id === 'week' && wd === 0)) {
+      dayCells.push(h('div', {
+        class: `gantt-day${wd >= 5 && zoom.id === 'day' ? ' weekend' : ''}${d === today ? ' today' : ''}`,
+        style: `left:${i * W}px;width:${zoom.id === 'day' ? W : W * 7}px`,
+      }, String(+d.slice(8, 10))));
+    }
+  }
+  const head = h('div', { class: 'gantt-head' },
+    h('div', { class: 'gantt-corner' }, 'Задача'),
+    h('div', { class: 'gantt-scale', style: `width:${days * W}px` },
+      h('div', { class: 'gantt-months' }, months),
+      h('div', { class: `gantt-days${zoom.id === 'month' ? ' hidden' : ''}` }, dayCells)));
+
+  // Track background: day lines + weekend shading, aligned to the first day
+  const weekendOffset = -weekdayMon0(first) * W;
+  const trackStyle = `width:${days * W}px;--w:${W}px;--weekend-offset:${weekendOffset}px`;
+
+  // ----- rows -----
+  const rows = [];
+  const undated = [];
+  board.columns.forEach((col, ci) => {
+    const dated = col.cards.filter((c) => c.start_date || c.due_date);
+    col.cards.filter((c) => !c.start_date && !c.due_date).forEach((c) => undated.push({ card: c, col }));
+    if (!dated.length) return;
+    rows.push(h('div', { class: 'gantt-row group' },
+      h('div', { class: 'gantt-label' },
+        h('span', { class: 'column-title', 'data-accent': (ci % 6) + 1 }, col.title),
+        h('span', { class: 'gantt-count' }, dated.length)),
+      h('div', { class: `gantt-track zoom-${zoom.id}`, style: trackStyle })));
+    for (const card of dated) rows.push(ganttRow(card, col));
+  });
+  if (undated.length) {
+    rows.push(h('div', { class: 'gantt-row group' },
+      h('div', { class: 'gantt-label' }, h('span', { class: 'gantt-undated-title' }, 'Без дат'), h('span', { class: 'gantt-count' }, undated.length)),
+      h('div', { class: `gantt-track zoom-${zoom.id}`, style: trackStyle },
+        h('span', { class: 'gantt-hint' }, 'Нажмите на шкалу в строке задачи, чтобы назначить даты'))));
+    for (const { card, col } of undated) rows.push(ganttRow(card, col));
+  }
+
+  function ganttRow(card, col) {
+    const label = h('button', { class: 'gantt-label task-link', onclick: () => openCard(card.id), title: card.title },
+      h('span', { class: 'gantt-title' }, card.title),
+      h('span', { class: `gantt-dates ${dueStatus(card)}` }, dateRangeText(card) || col.title));
+    const track = h('div', { class: `gantt-track zoom-${zoom.id}`, style: trackStyle });
+    if (card.start_date || card.due_date) track.append(ganttBar(card));
+    else {
+      track.classList.add('placeable');
+      track.addEventListener('click', async (e) => {
+        const day = addDays(first, Math.floor((e.clientX - track.getBoundingClientRect().left) / W));
+        await setDates(card, day, addDays(day, zoom.span));
+      });
+    }
+    return h('div', { class: 'gantt-row' }, label, track);
+  }
+
+  function ganttBar(card) {
+    const [s, e] = range(card);
+    const label = cardLabels(card)[0];
+    const bar = h('div', {
+      class: `gantt-bar ${dueStatus(card)}`, tabindex: 0, title: `${card.title} · ${dateRangeText(card)}`,
+      ...(label ? { 'data-label': label.color } : {}),
+      style: `left:${xOf(s)}px;width:${(diffDays(s, e) + 1) * W}px`,
+    },
+    h('span', { class: 'gantt-handle start', 'aria-hidden': 'true' }),
+    h('span', { class: 'gantt-bar-text' }, card.title),
+    h('span', { class: 'gantt-handle end', 'aria-hidden': 'true' }));
+    bar.addEventListener('keydown', (ev) => { if (ev.key === 'Enter') openCard(card.id); });
+
+    // Drag: middle moves the whole range, edges change start or end (whole days)
+    bar.addEventListener('pointerdown', (down) => {
+      if (down.button !== 0) return;
+      down.preventDefault();
+      const mode = down.target.classList.contains('start') ? 'start' : down.target.classList.contains('end') ? 'end' : 'move';
+      const x0 = down.clientX;
+      let delta = 0;
+      let moved = false;
+      bar.setPointerCapture(down.pointerId);
+      bar.classList.add('dragging');
+      const preview = () => {
+        let ns = s; let ne = e;
+        if (mode !== 'end') ns = addDays(s, delta);
+        if (mode !== 'start') ne = addDays(e, delta);
+        if (ns > ne) { if (mode === 'start') ns = ne; else ne = ns; }
+        bar.style.left = `${xOf(ns)}px`;
+        bar.style.width = `${(diffDays(ns, ne) + 1) * W}px`;
+        bar.dataset.range = ns === ne ? fmtDay(ns) : `${fmtDay(ns)} – ${fmtDay(ne)}`;
+        return [ns, ne];
+      };
+      const onMove = (ev) => {
+        if (Math.abs(ev.clientX - x0) > 3) moved = true;
+        const d = Math.round((ev.clientX - x0) / W);
+        if (d !== delta) { delta = d; preview(); }
+      };
+      const onUp = async () => {
+        bar.removeEventListener('pointermove', onMove);
+        bar.removeEventListener('pointerup', onUp);
+        bar.removeEventListener('pointercancel', onUp);
+        bar.classList.remove('dragging');
+        delete bar.dataset.range;
+        if (!moved) return openCard(card.id);
+        if (!delta) return;
+        const [ns, ne] = preview();
+        await setDates(card, ns, ne);
+      };
+      bar.addEventListener('pointermove', onMove);
+      bar.addEventListener('pointerup', onUp);
+      bar.addEventListener('pointercancel', onUp);
+    });
+    return bar;
+  }
+
+  async function setDates(card, s, e) {
+    const prev = { start_date: card.start_date, due_date: card.due_date };
+    Object.assign(card, { start_date: s, due_date: e });
+    drawBoard();
+    try {
+      await api('PATCH', `/api/cards/${card.id}`, { start_date: s, due_date: e });
+    } catch (err) {
+      Object.assign(card, prev);
+      drawBoard();
+      fail(err);
+    }
+  }
+
+  const todayLine = h('div', { class: 'gantt-today', style: `left:${LEFT + xOf(today) + W / 2}px` });
+  const grid = h('div', { class: 'gantt-grid', style: `width:${LEFT + days * W}px;--left:${LEFT}px` },
+    head, rows, todayLine);
+  const scroller = h('div', { class: 'gantt' }, grid);
+
+  const hasCards = board.columns.some((c) => c.cards.length);
+  const body = hasCards ? scroller : h('div', { class: 'empty-state' }, 'На доске пока нет карточек. Добавьте их в режиме «Доска».');
+
+  const zoomSwitch = h('div', { class: 'segmented', role: 'radiogroup', 'aria-label': 'Масштаб' },
+    GANTT_ZOOMS.map((z) => h('button', {
+      class: 'segment', role: 'radio', 'aria-checked': String(z.id === zoom.id),
+      onclick: () => {
+        if (z.id === zoom.id) return;
+        ganttZoom = z.id;
+        try { localStorage.setItem('tt_gantt_zoom', z.id); } catch {}
+        boardUi.ganttScrollToToday = true;
+        drawBoard();
+      },
+    }, z.name)));
+  const todayBtn = h('button', {
+    class: 'btn btn-secondary btn-sm',
+    onclick: () => scroller.scrollTo({ left: Math.max(0, xOf(today) - (scroller.clientWidth - LEFT) / 3), behavior: 'smooth' }),
+  }, 'Сегодня');
+
+  const wrap = h('div', { class: 'gantt-wrap' },
+    h('div', { class: 'gantt-toolbar' }, zoomSwitch, todayBtn), body);
+
+  // Keep the scroll position across redraws; first open (or zoom change) centres on today
+  requestAnimationFrame(() => {
+    if (boardUi.ganttScrollToToday || boardUi.ganttScroll === undefined) {
+      scroller.scrollLeft = Math.max(0, xOf(today) - (scroller.clientWidth - LEFT) / 3);
+      boardUi.ganttScrollToToday = false;
+    } else {
+      scroller.scrollLeft = boardUi.ganttScroll.left;
+      scroller.scrollTop = boardUi.ganttScroll.top;
+    }
+    scroller.addEventListener('scroll', () => { boardUi.ganttScroll = { left: scroller.scrollLeft, top: scroller.scrollTop }; });
+  });
+  return wrap;
 }
 
 // ---------- drag and drop (pointer events: works with mouse and touch) ----------
@@ -1655,6 +1969,7 @@ function openCard(id) {
         h('div', {}, titleInput, h('div', { class: 'muted', style: { marginTop: '2px' } }, `в столбце «${col.title}» · создана ${formatDate(card.created_at)}`)),
         h('button', { class: 'icon-btn', 'aria-label': 'Закрыть', onclick: () => m.close() }, icon('x'))),
       cardLabelsSection(card, () => { dirty = true; drawBoard(); }),
+      cardDatesSection(card, async (fields) => { await saveFields(fields); dirty = true; }),
       dropSlot,
       desc.el,
       h('div', { class: 'modal-actions-row' },

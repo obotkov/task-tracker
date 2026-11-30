@@ -245,7 +245,7 @@ function boardPayload(id) {
   if (!board) return null;
   const columns = db.prepare('SELECT id, title, position FROM columns WHERE board_id = ? ORDER BY position, id').all(id);
   const cards = db.prepare(`
-    SELECT k.id, k.column_id, k.title, k.description, k.cover, k.position, k.created_at
+    SELECT k.id, k.column_id, k.title, k.description, k.cover, k.position, k.created_at, k.start_date, k.due_date
     FROM cards k JOIN columns c ON c.id = k.column_id
     WHERE c.board_id = ? AND k.archived_at IS NULL ORDER BY k.position, k.id
   `).all(id);
@@ -359,7 +359,21 @@ api.patch('/cards/:id', (req, res) => {
   const title = req.body.title !== undefined ? text(req.body.title, 300) : card.title;
   const description = req.body.description !== undefined ? text(req.body.description, 10000) : card.description;
   if (!title) return bad(res, 'Заголовок не может быть пустым');
-  db.prepare('UPDATE cards SET title = ?, description = ? WHERE id = ?').run(title, description, card.id);
+  // Dates are 'YYYY-MM-DD' (calendar days, no time zone) or null
+  const date = (key) => {
+    const v = req.body[key];
+    if (v === undefined) return card[key];
+    if (v === null || v === '') return null;
+    const ok = typeof v === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(v) && !Number.isNaN(Date.parse(`${v}T00:00:00Z`))
+      && new Date(`${v}T00:00:00Z`).toISOString().startsWith(v);
+    return ok ? v : undefined;
+  };
+  const start = date('start_date');
+  const due = date('due_date');
+  if (start === undefined || due === undefined) return bad(res, 'Неверная дата');
+  if (start && due && start > due) return bad(res, 'Дата начала позже срока');
+  db.prepare('UPDATE cards SET title = ?, description = ?, start_date = ?, due_date = ? WHERE id = ?')
+    .run(title, description, start, due, card.id);
   res.json(db.prepare('SELECT * FROM cards WHERE id = ?').get(card.id));
 });
 

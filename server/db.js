@@ -82,6 +82,8 @@ const boardColumns = db.prepare('PRAGMA table_info(boards)').all().map((c) => c.
 if (!boardColumns.includes('color')) db.exec('ALTER TABLE boards ADD COLUMN color INTEGER');
 const cardColumns = db.prepare('PRAGMA table_info(cards)').all().map((c) => c.name);
 if (!cardColumns.includes('archived_at')) db.exec('ALTER TABLE cards ADD COLUMN archived_at INTEGER');
+if (!cardColumns.includes('start_date')) db.exec('ALTER TABLE cards ADD COLUMN start_date TEXT');
+if (!cardColumns.includes('due_date')) db.exec('ALTER TABLE cards ADD COLUMN due_date TEXT');
 if (!userColumns.includes('mode')) db.exec(`ALTER TABLE users ADD COLUMN mode TEXT NOT NULL DEFAULT 'system'`);
 if (!userColumns.includes('theme')) db.exec(`ALTER TABLE users ADD COLUMN theme TEXT NOT NULL DEFAULT 'paper'`);
 
