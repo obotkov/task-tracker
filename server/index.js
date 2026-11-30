@@ -219,9 +219,10 @@ api.get('/boards', (req, res) => {
   const boards = db.prepare(`
     SELECT b.id, b.name, b.color, b.created_at,
       (SELECT COUNT(*) FROM columns c WHERE c.board_id = b.id) AS column_count,
-      (SELECT COUNT(*) FROM cards k JOIN columns c ON c.id = k.column_id WHERE c.board_id = b.id) AS card_count,
+      (SELECT COUNT(*) FROM cards k JOIN columns c ON c.id = k.column_id
+         WHERE c.board_id = b.id AND k.archived_at IS NULL) AS card_count,
       (SELECT k.cover FROM cards k JOIN columns c ON c.id = k.column_id
-         WHERE c.board_id = b.id AND k.cover IS NOT NULL ORDER BY k.created_at DESC LIMIT 1) AS cover
+         WHERE c.board_id = b.id AND k.archived_at IS NULL AND k.cover IS NOT NULL ORDER BY k.created_at DESC LIMIT 1) AS cover
     FROM boards b ORDER BY b.created_at DESC, b.id DESC
   `).all();
   res.json(boards);
@@ -246,7 +247,7 @@ function boardPayload(id) {
   const cards = db.prepare(`
     SELECT k.id, k.column_id, k.title, k.description, k.cover, k.position, k.created_at
     FROM cards k JOIN columns c ON c.id = k.column_id
-    WHERE c.board_id = ? ORDER BY k.position, k.id
+    WHERE c.board_id = ? AND k.archived_at IS NULL ORDER BY k.position, k.id
   `).all(id);
   const labels = db.prepare('SELECT id, name, color, position FROM labels WHERE board_id = ? ORDER BY position, id').all(id);
   const links = db.prepare(`
@@ -368,7 +369,7 @@ api.post('/cards/:id/move', (req, res) => {
   const target = db.prepare('SELECT * FROM columns WHERE id = ?').get(req.body.column_id);
   if (!target || target.board_id !== card.board_id) return bad(res, 'Неверный столбец');
   tx(() => {
-    const ids = db.prepare('SELECT id FROM cards WHERE column_id = ? AND id != ? ORDER BY position, id')
+    const ids = db.prepare('SELECT id FROM cards WHERE column_id = ? AND id != ? AND archived_at IS NULL ORDER BY position, id')
       .all(target.id, card.id).map((r) => r.id);
     const index = Math.max(0, Math.min(ids.length, Number(req.body.index) || 0));
     ids.splice(index, 0, card.id);
@@ -404,6 +405,57 @@ api.delete('/cards/:id', (req, res) => {
   db.prepare('DELETE FROM cards WHERE id = ?').run(card.id);
   removeFile(card.cover);
   res.json({ ok: true });
+});
+
+// ---------- archive ----------
+
+const removeCovers = (rows) => rows.forEach((r) => removeFile(r.cover));
+
+// Bulk actions on all (active) cards of a column
+api.post('/columns/:id/archive-cards', (req, res) => {
+  if (!db.prepare('SELECT 1 FROM columns WHERE id = ?').get(req.params.id)) return notFound(res);
+  const r = db.prepare('UPDATE cards SET archived_at = unixepoch() WHERE column_id = ? AND archived_at IS NULL').run(req.params.id);
+  res.json({ count: Number(r.changes) });
+});
+
+api.delete('/columns/:id/cards', (req, res) => {
+  if (!db.prepare('SELECT 1 FROM columns WHERE id = ?').get(req.params.id)) return notFound(res);
+  const covers = db.prepare('SELECT cover FROM cards WHERE column_id = ? AND archived_at IS NULL AND cover IS NOT NULL').all(req.params.id);
+  const r = db.prepare('DELETE FROM cards WHERE column_id = ? AND archived_at IS NULL').run(req.params.id);
+  removeCovers(covers);
+  res.json({ count: Number(r.changes) });
+});
+
+api.post('/cards/:id/archive', (req, res) => {
+  const r = db.prepare('UPDATE cards SET archived_at = unixepoch() WHERE id = ? AND archived_at IS NULL').run(req.params.id);
+  r.changes ? res.json({ ok: true }) : notFound(res);
+});
+
+// Back to the end of its original column
+api.post('/cards/:id/unarchive', (req, res) => {
+  const card = db.prepare('SELECT * FROM cards WHERE id = ? AND archived_at IS NOT NULL').get(req.params.id);
+  if (!card) return notFound(res);
+  const { pos } = db.prepare('SELECT COALESCE(MAX(position), -1) + 1 AS pos FROM cards WHERE column_id = ? AND archived_at IS NULL').get(card.column_id);
+  db.prepare('UPDATE cards SET archived_at = NULL, position = ? WHERE id = ?').run(pos, card.id);
+  res.json({ ok: true, column_id: card.column_id });
+});
+
+api.get('/boards/:id/archive', (req, res) => {
+  if (!db.prepare('SELECT 1 FROM boards WHERE id = ?').get(req.params.id)) return notFound(res);
+  res.json(db.prepare(`
+    SELECT k.id, k.title, k.cover, k.archived_at, k.column_id, c.title AS column_title
+    FROM cards k JOIN columns c ON c.id = k.column_id
+    WHERE c.board_id = ? AND k.archived_at IS NOT NULL
+    ORDER BY k.archived_at DESC, k.id DESC
+  `).all(req.params.id));
+});
+
+api.delete('/boards/:id/archive', (req, res) => {
+  const where = 'column_id IN (SELECT id FROM columns WHERE board_id = ?) AND archived_at IS NOT NULL';
+  const covers = db.prepare(`SELECT cover FROM cards WHERE ${where} AND cover IS NOT NULL`).all(req.params.id);
+  const r = db.prepare(`DELETE FROM cards WHERE ${where}`).run(req.params.id);
+  removeCovers(covers);
+  res.json({ count: Number(r.changes) });
 });
 
 api.use('/system', systemRouter);

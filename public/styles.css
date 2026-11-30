@@ -727,6 +727,31 @@ body.dragging, body.dragging * { cursor: grabbing !important; user-select: none 
 .labels-pop .labels-edit-actions .btn-danger:hover { background: var(--danger-bg); }
 .labels-pop .field label { font-size: 12px; font-weight: 600; color: var(--text-muted); }
 
+/* archive */
+.archive-modal { gap: 14px; }
+.archive-title { display: flex; align-items: center; gap: 8px; }
+.archive-title svg.icon { width: 18px; height: 18px; color: var(--text-muted); }
+.archive-title .badge { font-size: 12px; letter-spacing: 0; }
+.archive-list { display: flex; flex-direction: column; gap: 8px; max-height: min(60vh, 520px); overflow-y: auto; }
+.archive-item { display: flex; align-items: center; gap: 12px; padding: 8px; border: 1px solid var(--border); border-radius: var(--radius-task); background: var(--surface); }
+.archive-thumb { width: 56px; height: 40px; flex: none; border-radius: calc(var(--radius-task) - 2px); object-fit: cover; background: var(--surface-muted); }
+.archive-thumb.empty { display: grid; place-items: center; color: var(--text-faint); }
+.archive-text { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.archive-text strong { font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.archive-text span { color: var(--text-faint); font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.archive-actions { display: flex; align-items: center; gap: 4px; flex: none; }
+.archive-empty { display: flex; flex-direction: column; align-items: center; gap: 6px; padding: 28px 16px; text-align: center; color: var(--text-muted); }
+.archive-empty strong { color: var(--text); font-weight: 600; }
+.archive-empty span { max-width: 360px; font-size: 13px; }
+.archive-empty-icon { width: 44px; height: 44px; border-radius: 50%; display: grid; place-items: center; background: var(--surface-muted); margin-bottom: 4px; }
+.archive-empty-icon svg.icon { width: 20px; height: 20px; }
+.archive-foot { display: flex; justify-content: flex-end; }
+.archive-foot:has(> [hidden]) { display: none; }
+@media (max-width: 520px) {
+  .archive-actions .btn { padding: 0 10px; }
+  .archive-actions .btn svg.icon { display: none; }
+}
+
 /* ---------- menus ---------- */
 
 .menu {

@@ -36,6 +36,7 @@ const ICONS = {
   moon: '<path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"/>',
   monitor: '<rect width="20" height="14" x="2" y="3" rx="2"/><path d="M8 21h8"/><path d="M12 17v4"/>',
   chevronLeft: '<path d="m15 18-6-6 6-6"/>',
+  archive: '<rect width="20" height="5" x="2" y="3" rx="1"/><path d="M4 8v11a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8"/><path d="M10 12h4"/>',
   upload: '<path d="M12 3v12"/><path d="m17 8-5-5-5 5"/><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/>',
 };
 
@@ -689,6 +690,7 @@ function drawBoard() {
     onclick: () => openMenu(menuBtn, [
       { icon: 'pencil', label: 'Переименовать', action: editTitle },
       { icon: 'palette', label: 'Цвет доски', action: () => openColorPicker(colorDot, board, drawBoard) },
+      { icon: 'archive', label: 'Архив карточек', action: () => openArchive(board) },
       {
         icon: 'trash', label: 'Удалить доску', danger: true,
         action: async () => {
@@ -755,6 +757,10 @@ function drawColumn(col, index) {
     onclick: () => openMenu(menuBtn, [
       { icon: 'plus', label: 'Добавить карточку', action: () => openComposer(col.id) },
       { icon: 'pencil', label: 'Переименовать', action: editTitle },
+      ...(col.cards.length ? [
+        { icon: 'archive', label: 'Архивировать все карточки', action: () => archiveColumnCards(col) },
+        { icon: 'trash', label: 'Удалить все карточки', danger: true, action: () => deleteColumnCards(col) },
+      ] : []),
       {
         icon: 'trash', label: 'Удалить столбец', danger: true,
         action: async () => {
@@ -1090,6 +1096,114 @@ function cardLabelsSection(card, onChange) {
   };
   draw();
   return wrap;
+}
+
+// ---------- archive ----------
+
+async function archiveColumnCards(col) {
+  try {
+    const { count } = await api('POST', `/api/columns/${col.id}/archive-cards`);
+    col.cards = [];
+    drawBoard();
+    toast(`${plural(count, 'карточка перемещена', 'карточки перемещены', 'карточек перемещено')} в архив`);
+  } catch (err) { fail(err); }
+}
+
+async function deleteColumnCards(col) {
+  const ok = await confirmDialog({
+    title: 'Удалить все карточки?',
+    message: `${plural(col.cards.length, 'карточка', 'карточки', 'карточек')} из столбца «${col.title}» будут удалены без возможности восстановления. Если они могут понадобиться, лучше отправить их в архив.`,
+    confirmLabel: 'Удалить все',
+  });
+  if (!ok) return;
+  try {
+    const { count } = await api('DELETE', `/api/columns/${col.id}/cards`);
+    col.cards = [];
+    drawBoard();
+    toast(`Удалено: ${plural(count, 'карточка', 'карточки', 'карточек')}`);
+  } catch (err) { fail(err); }
+}
+
+function openArchive(board) {
+  const list = h('div', { class: 'archive-list' }, h('p', { class: 'muted', style: { margin: 0 } }, 'Загрузка…'));
+  const count = h('span', { class: 'badge' }, '…');
+  const clearBtn = h('button', { class: 'btn btn-danger btn-sm', hidden: true, onclick: clearAll }, icon('trash'), 'Очистить архив');
+  let items = [];
+
+  const draw = () => {
+    count.textContent = items.length;
+    clearBtn.hidden = !items.length;
+    if (!items.length) {
+      list.replaceChildren(h('div', { class: 'archive-empty' },
+        h('div', { class: 'archive-empty-icon' }, icon('archive')),
+        h('strong', {}, 'В архиве пусто'),
+        h('span', {}, 'Карточки попадают сюда кнопкой «В архив» в карточке или из меню столбца → «Архивировать все карточки».')));
+      return;
+    }
+    list.replaceChildren(...items.map((card) => h('div', { class: 'archive-item' },
+      card.cover
+        ? h('img', { class: 'archive-thumb', src: coverUrl(card.cover), alt: '', loading: 'lazy' })
+        : h('div', { class: 'archive-thumb empty' }, icon('text')),
+      h('div', { class: 'archive-text' },
+        h('strong', {}, card.title),
+        h('span', {}, `из «${card.column_title}» · в архиве с ${formatDateTime(card.archived_at)}`)),
+      h('div', { class: 'archive-actions' },
+        h('button', { class: 'btn btn-secondary btn-sm', title: 'Вернуть на доску', onclick: () => restore(card) }, icon('restore'), 'Вернуть'),
+        h('button', { class: 'icon-btn danger', title: 'Удалить навсегда', 'aria-label': 'Удалить навсегда', onclick: () => remove(card) }, icon('trash'))))));
+  };
+
+  async function load() {
+    try {
+      items = await api('GET', `/api/boards/${board.id}/archive`);
+      draw();
+    } catch (err) { fail(err); }
+  }
+
+  async function restore(card) {
+    try {
+      await api('POST', `/api/cards/${card.id}/unarchive`);
+      items = items.filter((k) => k.id !== card.id);
+      draw();
+      await reloadBoard();
+      toast(`«${card.title}» возвращена в «${card.column_title}»`);
+    } catch (err) { fail(err); }
+  }
+
+  async function remove(card) {
+    const ok = await confirmDialog({ title: 'Удалить карточку?', message: `«${card.title}» будет удалена без возможности восстановления.` });
+    if (!ok) return;
+    try {
+      await api('DELETE', `/api/cards/${card.id}`);
+      items = items.filter((k) => k.id !== card.id);
+      draw();
+    } catch (err) { fail(err); }
+  }
+
+  async function clearAll() {
+    const ok = await confirmDialog({
+      title: 'Очистить архив?',
+      message: `${plural(items.length, 'карточка', 'карточки', 'карточек')} будут удалены без возможности восстановления.`,
+      confirmLabel: 'Очистить',
+    });
+    if (!ok) return;
+    try {
+      await api('DELETE', `/api/boards/${board.id}/archive`);
+      items = [];
+      draw();
+    } catch (err) { fail(err); }
+  }
+
+  const m = openModal([
+    h('div', { class: 'modal-body archive-modal' },
+      h('div', { class: 'modal-head' },
+        h('div', {},
+          h('h2', { class: 'subheading archive-title' }, icon('archive'), 'Архив', count),
+          h('div', { class: 'muted', style: { marginTop: '2px' } }, `Доска «${board.name}»`)),
+        h('button', { class: 'icon-btn', 'aria-label': 'Закрыть', onclick: () => m.close() }, icon('x'))),
+      list,
+      h('div', { class: 'archive-foot' }, clearBtn)),
+  ]);
+  load();
 }
 
 // ---------- drag and drop (pointer events: works with mouse and touch) ----------
@@ -1544,6 +1658,17 @@ function openCard(id) {
       dropSlot,
       desc.el,
       h('div', { class: 'modal-actions-row' },
+        h('button', {
+          class: 'btn btn-secondary btn-sm', onclick: async () => {
+            try {
+              await api('POST', `/api/cards/${card.id}/archive`);
+              col.cards = col.cards.filter((k) => k.id !== card.id);
+              m.close();
+              drawBoard();
+              toast('Карточка перемещена в архив');
+            } catch (err) { fail(err); }
+          },
+        }, icon('archive'), 'В архив'),
         h('button', {
           class: 'btn btn-danger btn-sm', onclick: async () => {
             const ok = await confirmDialog({ title: 'Удалить карточку?', message: `«${card.title}» будет удалена без возможности восстановления.` });
