@@ -39,6 +39,8 @@ const ICONS = {
   archive: '<rect width="20" height="5" x="2" y="3" rx="1"/><path d="M4 8v11a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8"/><path d="M10 12h4"/>',
   calendar: '<path d="M8 2v4"/><path d="M16 2v4"/><rect width="18" height="18" x="3" y="4" rx="2"/><path d="M3 10h18"/>',
   gantt: '<path d="M3 3v16a2 2 0 0 0 2 2h16"/><path d="M7 7h7"/><path d="M11 12h8"/><path d="M8 17h5"/>',
+  arrowLeft: '<path d="m12 19-7-7 7-7"/><path d="M19 12H5"/>',
+  arrowRight: '<path d="M5 12h14"/><path d="m12 5 7 7-7 7"/>',
   upload: '<path d="M12 3v12"/><path d="m17 8-5-5-5 5"/><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/>',
 };
 
@@ -746,7 +748,7 @@ function boardView(boardId) {
 }
 
 function drawColumn(col, index) {
-  const titleEl = h('div', { class: 'column-title', title: 'Переименовать', onclick: editTitle, 'data-accent': (index % 6) + 1 }, col.title);
+  const titleEl = h('div', { class: 'column-title', title: 'Переименовать', onclick: editTitle, 'data-accent': (col.id % 6) + 1 }, col.title);
   const titleWrap = h('div', { class: 'column-title-wrap' }, titleEl);
   const head = h('div', { class: 'column-head' },
     titleWrap,
@@ -781,6 +783,8 @@ function drawColumn(col, index) {
     onclick: () => openMenu(menuBtn, [
       { icon: 'plus', label: 'Добавить карточку', action: () => openComposer(col.id) },
       { icon: 'pencil', label: 'Переименовать', action: editTitle },
+      ...(index > 0 ? [{ icon: 'arrowLeft', label: 'Сдвинуть влево', action: () => moveColumn(col, index - 1) }] : []),
+      ...(index < boardUi.board.columns.length - 1 ? [{ icon: 'arrowRight', label: 'Сдвинуть вправо', action: () => moveColumn(col, index + 1) }] : []),
       ...(col.cards.length ? [
         { icon: 'archive', label: 'Архивировать все карточки', action: () => archiveColumnCards(col) },
         { icon: 'trash', label: 'Удалить все карточки', danger: true, action: () => deleteColumnCards(col) },
@@ -811,7 +815,10 @@ function drawColumn(col, index) {
   if (boardUi.composerColumn === col.id) list.append(drawComposer(col));
   else foot.append(h('button', { class: 'btn btn-ghost', onclick: () => openComposer(col.id) }, icon('plus'), 'Добавить карточку'));
 
-  return h('section', { class: 'card column', 'data-column-id': col.id }, head, list, foot);
+  const section = h('section', { class: 'card column', 'data-column-id': col.id }, head, list, foot);
+  head.title = 'Перетащите, чтобы поменять порядок столбцов';
+  enableColumnDrag(section, head, col);
+  return section;
 }
 
 function openComposer(columnId) {
@@ -1381,7 +1388,7 @@ function drawGantt(board) {
     if (!dated.length) return;
     rows.push(h('div', { class: 'gantt-row group' },
       h('div', { class: 'gantt-label' },
-        h('span', { class: 'column-title', 'data-accent': (ci % 6) + 1 }, col.title),
+        h('span', { class: 'column-title', 'data-accent': (col.id % 6) + 1 }, col.title),
         h('span', { class: 'gantt-count' }, dated.length)),
       h('div', { class: `gantt-track zoom-${zoom.id}`, style: trackStyle })));
     for (const card of dated) rows.push(ganttRow(card, col));
@@ -1518,6 +1525,134 @@ function drawGantt(board) {
     scroller.addEventListener('scroll', () => { boardUi.ganttScroll = { left: scroller.scrollLeft, top: scroller.scrollTop }; });
   });
   return wrap;
+}
+
+// ---------- column reordering ----------
+
+async function moveColumn(col, index) {
+  const board = boardUi.board;
+  const from = board.columns.indexOf(col);
+  index = Math.max(0, Math.min(board.columns.length - 1, index));
+  if (from === index) return;
+  board.columns.splice(from, 1);
+  board.columns.splice(index, 0, col);
+  drawBoard();
+  try {
+    await api('POST', `/api/columns/${col.id}/move`, { index });
+  } catch (err) {
+    fail(err);
+    reloadBoard();
+  }
+}
+
+// Drag a column by its header (mouse: move 5px; touch: long-press)
+function enableColumnDrag(section, head, col) {
+  head.addEventListener('pointerdown', (down) => {
+    if (down.button !== 0 || down.target.closest('button, a, input, textarea')) return;
+    const isTouch = down.pointerType !== 'mouse';
+    const startX = down.clientX;
+    const startY = down.clientY;
+    let dragging = false;
+    let ghost;
+    let offsetX;
+    let offsetY;
+    let longPress;
+    let autoScroll;
+    let lastX;
+
+    const container = section.parentElement;
+
+    const begin = () => {
+      dragging = true;
+      const r = section.getBoundingClientRect();
+      offsetX = startX - r.left;
+      offsetY = startY - r.top;
+      ghost = section.cloneNode(true);
+      ghost.classList.add('column-ghost');
+      Object.assign(ghost.style, { width: `${r.width}px`, height: `${r.height}px`, left: `${r.left}px`, top: `${r.top}px` });
+      section.classList.add('column-placeholder');
+      section.style.height = `${r.height}px`;
+      document.body.append(ghost);
+      document.body.classList.add('dragging');
+      if (isTouch && navigator.vibrate) navigator.vibrate(10);
+      autoScroll = setInterval(() => {
+        if (lastX === undefined) return;
+        const r2 = container.getBoundingClientRect();
+        if (lastX < r2.left + 60) container.scrollLeft -= 14;
+        else if (lastX > r2.right - 60) container.scrollLeft += 14;
+      }, 16);
+    };
+
+    const place = (x, y) => {
+      ghost.style.left = `${x - offsetX}px`;
+      ghost.style.top = `${y - offsetY}px`;
+      const others = [...container.querySelectorAll('.column:not(.column-placeholder)')];
+      const before = others.find((c) => {
+        const r = c.getBoundingClientRect();
+        return x < r.left + r.width / 2;
+      });
+      const target = before || container.querySelector('.column-new');
+      if (section.nextElementSibling !== target) container.insertBefore(section, target);
+    };
+
+    const onMove = (e) => {
+      lastX = e.clientX;
+      if (!dragging) {
+        const dist = Math.hypot(e.clientX - startX, e.clientY - startY);
+        if (isTouch) { if (dist > 8) cleanup(); return; }
+        if (dist < 5) return;
+        begin();
+      }
+      e.preventDefault();
+      place(e.clientX, e.clientY);
+    };
+
+    const swallowClick = (e) => { e.stopPropagation(); e.preventDefault(); };
+
+    const onUp = () => {
+      const was = dragging;
+      cleanup();
+      if (!was) return;
+      // The pointer was released over the header: don't let that click start renaming
+      window.addEventListener('click', swallowClick, { capture: true, once: true });
+      setTimeout(() => window.removeEventListener('click', swallowClick, { capture: true }), 0);
+      section.classList.remove('column-placeholder');
+      section.style.height = '';
+      const index = [...container.querySelectorAll('.column')].indexOf(section);
+      if (index === boardUi.board.columns.indexOf(col)) return drawBoard();
+      moveColumn(col, index);
+    };
+
+    const onCancel = () => {
+      const was = dragging;
+      cleanup();
+      if (was) drawBoard();
+    };
+    const preventTouchScroll = (e) => { if (dragging) e.preventDefault(); };
+    const preventCtx = (e) => e.preventDefault();
+
+    function cleanup() {
+      clearTimeout(longPress);
+      clearInterval(autoScroll);
+      ghost?.remove();
+      document.body.classList.remove('dragging');
+      document.removeEventListener('pointermove', onMove);
+      document.removeEventListener('pointerup', onUp);
+      document.removeEventListener('pointercancel', onCancel);
+      document.removeEventListener('touchmove', preventTouchScroll);
+      head.removeEventListener('contextmenu', preventCtx);
+      dragging = false;
+    }
+
+    if (isTouch) {
+      longPress = setTimeout(() => { begin(); place(startX, startY); }, 300);
+      head.addEventListener('contextmenu', preventCtx);
+    }
+    document.addEventListener('pointermove', onMove);
+    document.addEventListener('pointerup', onUp);
+    document.addEventListener('pointercancel', onCancel);
+    document.addEventListener('touchmove', preventTouchScroll, { passive: false });
+  });
 }
 
 // ---------- drag and drop (pointer events: works with mouse and touch) ----------

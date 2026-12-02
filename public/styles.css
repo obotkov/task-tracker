@@ -581,7 +581,10 @@ h1, h2, h3 { margin: 0; font-weight: var(--title-weight); }
   padding: 0;
   background: var(--column-bg); border-color: var(--column-border); box-shadow: var(--column-shadow);
 }
-.column-head { display: flex; align-items: center; gap: 8px; padding: 12px 8px 8px 14px; }
+.column-head { display: flex; align-items: center; gap: 8px; padding: 12px 8px 8px 14px; cursor: grab; touch-action: manipulation; user-select: none; -webkit-user-select: none; }
+.column-placeholder { background: var(--surface-muted) !important; border: 1px dashed var(--dashed) !important; box-shadow: none !important; }
+.column-placeholder > * { visibility: hidden; }
+.column-ghost { position: fixed; z-index: 100; pointer-events: none; margin: 0; box-shadow: var(--shadow-lifted); transform: rotate(1.5deg); opacity: .96; overflow: hidden; }
 .column-title-wrap { flex: 1; min-width: 0; display: flex; }
 .column-title {
   min-width: 0; font-weight: 600; font-size: 14px; cursor: text; overflow-wrap: anywhere;
