@@ -766,7 +766,42 @@ body.dragging, body.dragging * { cursor: grabbing !important; user-select: none 
 .card-dates { display: flex; align-items: flex-end; gap: 10px; flex-wrap: wrap; }
 .card-dates .field { gap: 4px; flex: 1; min-width: 150px; }
 .date-caption { font-size: 12px; color: var(--text-muted); }
-.date-input { min-height: 36px; height: 36px; padding: 0 10px; font-variant-numeric: tabular-nums; }
+.date-field {
+  display: flex; align-items: center; gap: 8px; min-height: 36px; height: 36px; padding: 0 12px;
+  border: none; cursor: pointer; text-align: left; font-variant-numeric: tabular-nums;
+}
+.date-field svg.icon { color: var(--text-muted); width: 15px; height: 15px; }
+.date-field:hover { background: var(--ghost-hover); }
+.date-field[aria-expanded="true"], .date-field:focus-visible { background: var(--surface); box-shadow: inset 0 0 0 1px var(--border-strong), 0 0 0 3px color-mix(in srgb, var(--focus) 14%, transparent); outline: none; }
+.date-placeholder { color: var(--text-faint); }
+.date-field.overdue .date-value, .date-field.overdue svg.icon { color: var(--danger); }
+
+/* date picker popover */
+.menu.date-pop { width: 280px; padding: 10px; display: flex; flex-direction: column; gap: 6px; }
+.date-head { display: flex; align-items: center; justify-content: space-between; gap: 4px; }
+.date-pop button.icon-btn { width: 32px; height: 32px; padding: 0; justify-content: center; border-radius: var(--radius-btn); }
+.date-month { font-size: 14px; font-weight: 600; text-transform: capitalize; }
+.date-weekdays, .date-grid { display: grid; grid-template-columns: repeat(7, 1fr); }
+.date-weekdays span { text-align: center; font-size: 11px; font-weight: 600; color: var(--text-faint); padding: 4px 0; }
+.date-grid { row-gap: 2px; }
+.date-pop button.date-cell {
+  position: relative; width: 100%; height: 34px; padding: 0; justify-content: center;
+  border-radius: var(--radius-btn); font-size: 13px; font-variant-numeric: tabular-nums; color: var(--text);
+}
+.date-pop button.date-cell.weekend { color: var(--text-muted); }
+.date-pop button.date-cell.other { color: var(--text-faint); opacity: .55; }
+.date-pop button.date-cell:hover { background: var(--ghost-hover); }
+.date-pop button.date-cell.in-range { background: color-mix(in srgb, var(--primary) 12%, transparent); border-radius: 0; }
+.date-pop button.date-cell.range-start { border-top-left-radius: var(--radius-btn); border-bottom-left-radius: var(--radius-btn); }
+.date-pop button.date-cell.range-end { border-top-right-radius: var(--radius-btn); border-bottom-right-radius: var(--radius-btn); }
+.date-pop button.date-cell.today { font-weight: 700; box-shadow: inset 0 0 0 1px var(--border-strong); }
+.date-pop button.date-cell.selected, .date-pop button.date-cell.selected:hover {
+  background: var(--primary); color: var(--primary-text); font-weight: 600; border-radius: var(--radius-btn); box-shadow: none; opacity: 1;
+}
+.date-pop button.date-cell:focus-visible { outline: 2px solid var(--focus); outline-offset: -2px; }
+.date-foot { display: flex; justify-content: space-between; padding-top: 4px; border-top: 1px solid var(--border); margin-top: 2px; }
+.date-pop .date-foot .btn { width: auto; height: 30px; padding: 0 10px; justify-content: center; font-size: 13px; font-weight: 500; color: var(--secondary-text); border-radius: var(--radius-btn); }
+.date-pop .date-foot .date-clear { color: var(--danger); }
 .date-dash { color: var(--text-faint); padding-bottom: 8px; }
 @media (max-width: 420px) { .date-dash { display: none; } }
 

@@ -1280,41 +1280,122 @@ function dateBadge(card) {
   return h('span', { class: `task-date ${status}`, title }, icon('calendar'), dateRangeText(card));
 }
 
+// Calendar popover in the app's own style (replaces the browser's native picker).
+// opts: value, onPick(day|null), rangeStart / rangeEnd (to tint the range), title
+function openDatePicker(anchor, opts) {
+  const today = todayStr();
+  let view = (opts.value || today).slice(0, 7); // 'YYYY-MM' shown
+  let focus = opts.value || today;
+  const pop = h('div', { class: 'menu date-pop', role: 'dialog', 'aria-label': opts.title || 'Выбор даты' });
+  const WEEKDAYS = ['Пн', 'Вт', 'Ср', 'Чт', 'Пт', 'Сб', 'Вс'];
+
+  const pick = (day) => { closeMenu?.(); opts.onPick(day); };
+  const shiftMonth = (n) => {
+    const [y, m] = view.split('-').map(Number);
+    const d = new Date(Date.UTC(y, m - 1 + n, 1));
+    view = `${d.getUTCFullYear()}-${pad2(d.getUTCMonth() + 1)}`;
+  };
+
+  function draw() {
+    const [y, m] = view.split('-').map(Number);
+    const firstOfMonth = `${view}-01`;
+    const gridStart = addDays(firstOfMonth, -weekdayMon0(firstOfMonth));
+    const { rangeStart: rs, rangeEnd: re } = opts;
+    const cells = [];
+    for (let i = 0; i < 42; i++) {
+      const d = addDays(gridStart, i);
+      const inMonth = d.slice(0, 7) === view;
+      const cls = ['date-cell'];
+      if (!inMonth) cls.push('other');
+      if (d === today) cls.push('today');
+      if (d === opts.value) cls.push('selected');
+      if (rs && re && d >= rs && d <= re) {
+        cls.push('in-range');
+        if (d === rs) cls.push('range-start');
+        if (d === re) cls.push('range-end');
+      }
+      if (weekdayMon0(d) >= 5) cls.push('weekend');
+      cells.push(h('button', {
+        class: cls.join(' '), type: 'button', 'data-day': d, tabindex: d === focus ? 0 : -1,
+        'aria-label': fmtDay(d, true), 'aria-pressed': String(d === opts.value),
+        onclick: () => pick(d),
+      }, String(+d.slice(8, 10))));
+    }
+    const grid = h('div', { class: 'date-grid', role: 'grid' }, cells);
+    grid.addEventListener('keydown', (e) => {
+      const steps = { ArrowLeft: -1, ArrowRight: 1, ArrowUp: -7, ArrowDown: 7 };
+      if (!(e.key in steps)) return;
+      e.preventDefault();
+      focus = addDays(focus, steps[e.key]);
+      if (focus.slice(0, 7) !== view) view = focus.slice(0, 7);
+      draw();
+      pop.querySelector(`[data-day="${focus}"]`)?.focus();
+    });
+
+    pop.replaceChildren(
+      h('div', { class: 'date-head' },
+        h('button', { class: 'icon-btn', type: 'button', 'aria-label': 'Предыдущий месяц', onclick: () => { shiftMonth(-1); draw(); } }, icon('chevronLeft')),
+        h('strong', { class: 'date-month' }, `${MONTHS[m - 1]} ${y}`),
+        h('button', { class: 'icon-btn', type: 'button', 'aria-label': 'Следующий месяц', onclick: () => { shiftMonth(1); draw(); } }, icon('chevron'))),
+      h('div', { class: 'date-weekdays' }, WEEKDAYS.map((w, i) => h('span', { class: i >= 5 ? 'weekend' : '' }, w))),
+      grid,
+      h('div', { class: 'date-foot' },
+        h('button', { class: 'btn btn-ghost btn-sm', type: 'button', onclick: () => pick(today) }, 'Сегодня'),
+        opts.value && h('button', { class: 'btn btn-ghost btn-sm date-clear', type: 'button', onclick: () => pick(null) }, 'Убрать')));
+  }
+
+  draw();
+  openPopover(anchor, pop);
+  pop.querySelector(`[data-day="${focus}"]`)?.focus();
+}
+
 // «Даты» block in the card dialog
 function cardDatesSection(card, save) {
-  const start = h('input', { type: 'date', class: 'input date-input', value: card.start_date || '', 'aria-label': 'Дата начала' });
-  const due = h('input', { type: 'date', class: 'input date-input', value: card.due_date || '', 'aria-label': 'Срок' });
   const clear = h('button', { class: 'btn btn-ghost btn-sm', type: 'button', onclick: () => commit(null, null) }, 'Очистить');
+  const startField = h('button', { class: 'input date-field', type: 'button', 'aria-label': 'Дата начала' });
+  const dueField = h('button', { class: 'input date-field', type: 'button', 'aria-label': 'Срок' });
+
   const sync = () => {
-    start.value = card.start_date || '';
-    due.value = card.due_date || '';
+    const fill = (btn, value, placeholder) => btn.replaceChildren(
+      icon('calendar'),
+      h('span', { class: value ? 'date-value' : 'date-placeholder' }, value ? fmtDay(value, true) : placeholder));
+    fill(startField, card.start_date, 'Не задано');
+    fill(dueField, card.due_date, 'Не задан');
+    dueField.classList.toggle('overdue', dueStatus(card) === 'overdue');
     clear.hidden = !card.start_date && !card.due_date;
-    due.min = card.start_date || '';
-    start.max = card.due_date || '';
   };
+
   async function commit(s, e) {
     try { await save({ start_date: s, due_date: e }); } catch (err) { fail(err); }
     sync();
   }
-  start.addEventListener('change', () => {
-    const s = start.value || null;
-    let e = due.value || null;
-    if (s && e && s > e) e = s; // keep the range valid
-    commit(s, e);
-  });
-  due.addEventListener('change', () => {
-    const e = due.value || null;
-    let s = start.value || null;
-    if (s && e && s > e) s = e;
-    commit(s, e);
-  });
+
+  startField.addEventListener('click', () => openDatePicker(startField, {
+    title: 'Дата начала', value: card.start_date,
+    rangeStart: card.start_date, rangeEnd: card.due_date,
+    onPick: (s) => {
+      let e = card.due_date;
+      if (s && e && s > e) e = s; // keep the range valid
+      commit(s, e);
+    },
+  }));
+  dueField.addEventListener('click', () => openDatePicker(dueField, {
+    title: 'Срок', value: card.due_date,
+    rangeStart: card.start_date, rangeEnd: card.due_date,
+    onPick: (e) => {
+      let s = card.start_date;
+      if (s && e && s > e) s = e;
+      commit(s, e);
+    },
+  }));
+
   sync();
   return h('div', { class: 'card-dates-section' },
     h('div', { class: 'card-dates-head' }, h('label', {}, 'Даты'), clear),
     h('div', { class: 'card-dates' },
-      h('div', { class: 'field' }, h('span', { class: 'date-caption' }, 'Начало'), start),
+      h('div', { class: 'field' }, h('span', { class: 'date-caption' }, 'Начало'), startField),
       h('span', { class: 'date-dash' }, '—'),
-      h('div', { class: 'field' }, h('span', { class: 'date-caption' }, 'Срок'), due)));
+      h('div', { class: 'field' }, h('span', { class: 'date-caption' }, 'Срок'), dueField)));
 }
 
 // ---------- gantt ----------
