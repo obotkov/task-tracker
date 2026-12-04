@@ -601,6 +601,8 @@ h1, h2, h3 { margin: 0; font-weight: var(--title-weight); }
 .column-head .badge { background: transparent; color: var(--text-faint); padding: 0 4px; }
 [data-theme="classic"] .column-head .badge { background: var(--badge-bg); color: var(--badge-text); padding: 2px 8px; }
 .column-cards { display: flex; flex-direction: column; gap: 8px; padding: 4px 8px; overflow-y: auto; min-height: 8px; }
+/* Cards keep their natural height; a long column scrolls instead of squashing them */
+.column-cards > * { flex-shrink: 0; }
 .column-foot { padding: 6px 8px 8px; }
 .column-foot .btn { width: 100%; justify-content: flex-start; padding: 0 10px; }
 
