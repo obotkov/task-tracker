@@ -694,6 +694,9 @@ function drawBoard() {
     onclick: () => openMenu(menuBtn, [
       { icon: 'pencil', label: 'Переименовать', action: editTitle },
       { icon: 'palette', label: 'Цвет доски', action: () => openColorPicker(colorDot, board, drawBoard) },
+      ...(board.columns.some((c) => countDone(c.cards)) ? [
+        { icon: 'check', label: `Архивировать выполненные (${board.columns.reduce((n, c) => n + countDone(c.cards), 0)})`, action: () => archiveDoneCards() },
+      ] : []),
       { icon: 'archive', label: 'Архив карточек', action: () => openArchive(board) },
       {
         icon: 'trash', label: 'Удалить доску', danger: true,
@@ -786,6 +789,7 @@ function drawColumn(col, index) {
       ...(index > 0 ? [{ icon: 'arrowLeft', label: 'Сдвинуть влево', action: () => moveColumn(col, index - 1) }] : []),
       ...(index < boardUi.board.columns.length - 1 ? [{ icon: 'arrowRight', label: 'Сдвинуть вправо', action: () => moveColumn(col, index + 1) }] : []),
       ...(col.cards.length ? [
+        ...(countDone(col.cards) ? [{ icon: 'check', label: `Архивировать выполненные (${countDone(col.cards)})`, action: () => archiveDoneCards(col) }] : []),
         { icon: 'archive', label: 'Архивировать все карточки', action: () => archiveColumnCards(col) },
         { icon: 'trash', label: 'Удалить все карточки', danger: true, action: () => deleteColumnCards(col) },
       ] : []),
@@ -905,11 +909,71 @@ function drawTask(card) {
     card.cover && h('img', { class: 'task-cover', src: coverUrl(card.cover), alt: '', loading: 'lazy', draggable: false }),
     h('div', { class: 'task-body' },
       taskLabels(card),
-      h('div', { class: 'task-title' }, card.title),
+      h('div', { class: 'task-title-row' },
+        doneToggle(card),
+        h('div', { class: 'task-title' }, card.title)),
       taskMeta(card)));
+  if (card.done_at) el.classList.add('done');
   el.addEventListener('keydown', (e) => { if (e.key === 'Enter') openCard(card.id); });
   enableDrag(el, card);
   return el;
+}
+
+// ---------- done status ----------
+
+async function setCardDone(card, done) {
+  const previous = card.done_at;
+  card.done_at = done ? Math.floor(Date.now() / 1000) : null;
+  drawBoard();
+  try {
+    card.done_at = (await api('PATCH', `/api/cards/${card.id}`, { done })).done_at;
+  } catch (err) {
+    card.done_at = previous;
+    drawBoard();
+    fail(err);
+  }
+}
+
+// Round check mark before the card title
+function doneToggle(card) {
+  const done = Boolean(card.done_at);
+  const label = done ? 'Вернуть в работу' : 'Отметить выполненной';
+  return h('button', {
+    class: 'done-toggle', type: 'button', title: label, 'aria-label': label, 'aria-pressed': String(done),
+    onclick: (e) => { e.stopPropagation(); setCardDone(card, !done); },
+    onkeydown: (e) => e.stopPropagation(), // Enter here must not open the card
+  }, icon('check'));
+}
+
+// «Выполнено» button in the card dialog
+function doneButton(card, onChange) {
+  const btn = h('button', { class: 'btn btn-sm done-btn', type: 'button' });
+  const draw = () => {
+    btn.setAttribute('aria-pressed', String(Boolean(card.done_at)));
+    btn.replaceChildren(icon('check'), card.done_at ? 'Выполнено' : 'Отметить выполненной');
+  };
+  btn.addEventListener('click', async () => {
+    btn.disabled = true;
+    await setCardDone(card, !card.done_at);
+    btn.disabled = false;
+    draw();
+    onChange();
+  });
+  draw();
+  return btn;
+}
+
+const countDone = (cards) => cards.filter((k) => k.done_at).length;
+
+// scope: a column, or the whole board when omitted
+async function archiveDoneCards(col) {
+  try {
+    const { count } = col
+      ? await api('POST', `/api/columns/${col.id}/archive-cards`, { only_done: true })
+      : await api('POST', `/api/boards/${boardUi.board.id}/archive-done`);
+    await reloadBoard();
+    toast(`${plural(count, 'карточка перемещена', 'карточки перемещены', 'карточек перемещено')} в архив`);
+  } catch (err) { fail(err); }
 }
 
 function taskMeta(card) {
@@ -1266,6 +1330,7 @@ function dateRangeText(card) {
 }
 
 function dueStatus(card) {
+  if (card.done_at) return 'done';
   if (!card.due_date) return '';
   const left = diffDays(todayStr(), card.due_date);
   if (left < 0) return 'overdue';
@@ -1276,7 +1341,7 @@ function dueStatus(card) {
 function dateBadge(card) {
   if (!card.start_date && !card.due_date) return null;
   const status = dueStatus(card);
-  const title = status === 'overdue' ? 'Срок прошёл' : status === 'soon' ? 'Срок скоро' : 'Даты';
+  const title = status === 'done' ? 'Выполнено' : status === 'overdue' ? 'Срок прошёл' : status === 'soon' ? 'Срок скоро' : 'Даты';
   return h('span', { class: `task-date ${status}`, title }, icon('calendar'), dateRangeText(card));
 }
 
@@ -1390,12 +1455,13 @@ function cardDatesSection(card, save) {
   }));
 
   sync();
-  return h('div', { class: 'card-dates-section' },
+  const section = h('div', { class: 'card-dates-section' },
     h('div', { class: 'card-dates-head' }, h('label', {}, 'Даты'), clear),
     h('div', { class: 'card-dates' },
       h('div', { class: 'field' }, h('span', { class: 'date-caption' }, 'Начало'), startField),
       h('span', { class: 'date-dash' }, '—'),
       h('div', { class: 'field' }, h('span', { class: 'date-caption' }, 'Срок'), dueField)));
+  return { el: section, refresh: sync };
 }
 
 // ---------- gantt ----------
@@ -1484,7 +1550,7 @@ function drawGantt(board) {
 
   function ganttRow(card, col) {
     const label = h('button', { class: 'gantt-label task-link', onclick: () => openCard(card.id), title: card.title },
-      h('span', { class: 'gantt-title' }, card.title),
+      h('span', { class: 'gantt-title' }, card.done_at && icon('check'), card.title),
       h('span', { class: `gantt-dates ${dueStatus(card)}` }, dateRangeText(card) || col.title));
     const track = h('div', { class: `gantt-track zoom-${zoom.id}`, style: trackStyle });
     if (card.start_date || card.due_date) track.append(ganttBar(card));
@@ -1507,6 +1573,7 @@ function drawGantt(board) {
       style: `left:${xOf(s)}px;width:${(diffDays(s, e) + 1) * W}px`,
     },
     h('span', { class: 'gantt-handle start', 'aria-hidden': 'true' }),
+    card.done_at && icon('check'),
     h('span', { class: 'gantt-bar-text' }, card.title),
     h('span', { class: 'gantt-handle end', 'aria-hidden': 'true' }));
     bar.addEventListener('keydown', (ev) => { if (ev.key === 'Enter') openCard(card.id); });
@@ -2171,6 +2238,7 @@ function openCard(id) {
     if (!title) { titleInput.value = card.title; return; }
     try { await saveFields({ title }); } catch (err) { fail(err); }
   };
+  const dates = cardDatesSection(card, async (fields) => { await saveFields(fields); dirty = true; });
   const desc = descriptionEditor(() => card.description, (description) => saveFields({ description }));
   titleInput.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); titleInput.blur(); } });
   titleInput.addEventListener('blur', saveTitle);
@@ -2182,10 +2250,11 @@ function openCard(id) {
     coverSlot,
     h('div', { class: 'modal-body' },
       h('div', { class: 'modal-head' },
-        h('div', {}, titleInput, h('div', { class: 'muted', style: { marginTop: '2px' } }, `в столбце «${col.title}» · создана ${formatDate(card.created_at)}`)),
+        h('div', {}, titleInput, h('div', { class: 'muted', style: { marginTop: '2px' } }, `в столбце «${col.title}» · создана ${formatDate(card.created_at)}`),
+          h('div', { class: 'done-row' }, doneButton(card, () => dates.refresh()))),
         h('button', { class: 'icon-btn', 'aria-label': 'Закрыть', onclick: () => m.close() }, icon('x'))),
       cardLabelsSection(card, () => { dirty = true; drawBoard(); }),
-      cardDatesSection(card, async (fields) => { await saveFields(fields); dirty = true; }),
+      dates.el,
       dropSlot,
       desc.el,
       h('div', { class: 'modal-actions-row' },

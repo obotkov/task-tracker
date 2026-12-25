@@ -9,6 +9,7 @@
 [data-theme="paper"] {
   color-scheme: light;
   --success: #1a8a4a;
+  --done-bg: #1a8a4a;
   --backdrop: rgba(15, 15, 15, 0.36);
   --pill-text: #6b4a00;
   --font: 'Inter', ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
@@ -99,6 +100,7 @@
 [data-theme="classic"] {
   color-scheme: light;
   --success: #1a8a4a;
+  --done-bg: #1a8a4a;
   --backdrop: rgba(10, 10, 10, 0.32);
   --font: 'Geist', 'Inter', ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
   --font-serif: var(--font);
@@ -201,6 +203,7 @@
   --danger: #ff7262;
   --danger-bg: rgba(255, 98, 80, 0.12);
   --success: #4cc38a;
+  --done-bg: #26794f;
   --focus: #2383e2;
 
   --brand-bg: #ffffff;
@@ -252,6 +255,7 @@
   --danger: #ff5c5f;
   --danger-bg: rgba(231, 0, 11, 0.16);
   --success: #4cc38a;
+  --done-bg: #26794f;
   --focus: #fafafa;
 
   --brand-bg: #fafafa;
@@ -619,7 +623,30 @@ h1, h2, h3 { margin: 0; font-weight: var(--title-weight); }
 .task:hover { border-color: var(--border-strong); box-shadow: var(--shadow-task-hover); }
 .task-cover { width: 100%; aspect-ratio: 16 / 10; object-fit: cover; background: var(--surface-muted); pointer-events: none; }
 .task-body { padding: 9px 12px 10px; }
-.task-title { overflow-wrap: anywhere; white-space: pre-wrap; font-weight: 500; }
+.task-title { overflow-wrap: anywhere; white-space: pre-wrap; font-weight: 500; min-width: 0; }
+.task-title-row { display: flex; align-items: flex-start; }
+.task.done .task-title { color: var(--text-muted); }
+
+/* done status: the empty circle appears on hover, the green one always shows */
+.done-toggle {
+  flex: none; width: 16px; height: 16px; margin: 2px 7px 0 0; padding: 0; border-radius: 50%;
+  display: grid; place-items: center; cursor: pointer; position: relative;
+  border: 1.5px solid var(--text-faint); background: transparent; color: transparent;
+  transition: margin-left .15s ease, opacity .15s ease, background-color .15s ease, border-color .15s ease;
+}
+.done-toggle::after { content: ''; position: absolute; inset: -8px; } /* easier to hit */
+.done-toggle svg.icon { width: 10px; height: 10px; stroke-width: 3.5; }
+.done-toggle:hover { border-color: var(--success); color: var(--success); }
+.done-toggle[aria-pressed="true"] { background: var(--done-bg); border-color: var(--done-bg); color: #fff; }
+.done-toggle:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+@media (hover: hover) {
+  .done-toggle[aria-pressed="false"] { margin-left: -23px; opacity: 0; }
+  .task:hover .done-toggle, .task:focus-within .done-toggle { margin-left: 0; opacity: 1; }
+}
+.done-row { margin-top: 10px; }
+.done-btn { background: transparent; color: var(--text); box-shadow: inset 0 0 0 1px var(--border-strong); }
+.done-btn:hover:not(:disabled) { background: var(--ghost-hover); }
+.done-btn[aria-pressed="true"], .done-btn[aria-pressed="true"]:hover:not(:disabled) { background: var(--done-bg); color: #fff; box-shadow: none; }
 [data-theme="classic"] .task-title { font-weight: 400; }
 [data-theme="classic"] .task-body { padding: 10px 14px 12px; }
 .task-meta { display: flex; gap: 6px; margin-top: 6px; color: var(--text-faint); }
@@ -759,6 +786,7 @@ body.dragging, body.dragging * { cursor: grabbing !important; user-select: none 
 
 /* dates */
 .task-date { display: inline-flex; align-items: center; gap: 4px; font-size: 12px; padding: 1px 6px 1px 4px; border-radius: 4px; margin-left: -4px; }
+.task-date.done { background: color-mix(in srgb, var(--success) 14%, transparent); color: var(--success); }
 .task-date.overdue { background: var(--danger-bg); color: var(--danger); }
 .task-date.soon { background: color-mix(in srgb, #f5cd47 30%, transparent); color: var(--text); }
 .card-dates-section { display: flex; flex-direction: column; gap: 6px; }
@@ -849,6 +877,8 @@ body.dragging, body.dragging * { cursor: grabbing !important; user-select: none 
 .gantt-title { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 500; font-size: 13px; }
 .gantt-dates { font-size: 11px; color: var(--text-faint); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 100%; }
 .gantt-dates.overdue { color: var(--danger); }
+.gantt-dates.done, .gantt-title svg.icon { color: var(--success); }
+.gantt-title svg.icon { width: 12px; height: 12px; stroke-width: 3; margin-right: 5px; vertical-align: -1px; }
 .gantt-label .column-title { margin-left: 0; cursor: default; font-size: 12px; padding: 2px 8px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .gantt-count { color: var(--text-faint); font-size: 12px; }
 .gantt-undated-title { font-weight: 600; font-size: 12px; color: var(--text-muted); }
@@ -881,6 +911,8 @@ body.dragging, body.dragging * { cursor: grabbing !important; user-select: none 
 .gantt-bar:hover { filter: brightness(0.96); box-shadow: 0 2px 8px rgba(0, 0, 0, 0.18); }
 [data-mode="dark"] .gantt-bar:hover { filter: brightness(1.12); }
 .gantt-bar.overdue { box-shadow: inset 0 0 0 2px var(--danger); }
+.gantt-bar.done { background: var(--done-bg); color: #fff; }
+.gantt-bar > svg.icon { width: 12px; height: 12px; stroke-width: 3; margin-right: 5px; pointer-events: none; }
 .gantt-bar.dragging { cursor: grabbing; filter: brightness(0.92); box-shadow: 0 6px 18px rgba(0, 0, 0, 0.25); z-index: 2; }
 .gantt-bar:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
 .gantt-bar-text { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; pointer-events: none; }

@@ -245,7 +245,7 @@ function boardPayload(id) {
   if (!board) return null;
   const columns = db.prepare('SELECT id, title, position FROM columns WHERE board_id = ? ORDER BY position, id').all(id);
   const cards = db.prepare(`
-    SELECT k.id, k.column_id, k.title, k.description, k.cover, k.position, k.created_at, k.start_date, k.due_date
+    SELECT k.id, k.column_id, k.title, k.description, k.cover, k.position, k.created_at, k.start_date, k.due_date, k.done_at
     FROM cards k JOIN columns c ON c.id = k.column_id
     WHERE c.board_id = ? AND k.archived_at IS NULL ORDER BY k.position, k.id
   `).all(id);
@@ -372,8 +372,13 @@ api.patch('/cards/:id', (req, res) => {
   const due = date('due_date');
   if (start === undefined || due === undefined) return bad(res, 'Неверная дата');
   if (start && due && start > due) return bad(res, 'Дата начала позже срока');
-  db.prepare('UPDATE cards SET title = ?, description = ?, start_date = ?, due_date = ? WHERE id = ?')
-    .run(title, description, start, due, card.id);
+  let doneAt = card.done_at;
+  if (req.body.done !== undefined) {
+    if (typeof req.body.done !== 'boolean') return bad(res, 'Неверный статус');
+    doneAt = req.body.done ? card.done_at ?? Math.floor(Date.now() / 1000) : null;
+  }
+  db.prepare('UPDATE cards SET title = ?, description = ?, start_date = ?, due_date = ?, done_at = ? WHERE id = ?')
+    .run(title, description, start, due, doneAt, card.id);
   res.json(db.prepare('SELECT * FROM cards WHERE id = ?').get(card.id));
 });
 
@@ -425,10 +430,21 @@ api.delete('/cards/:id', (req, res) => {
 
 const removeCovers = (rows) => rows.forEach((r) => removeFile(r.cover));
 
-// Bulk actions on all (active) cards of a column
+// Bulk actions on the active cards of a column; { only_done: true } takes completed ones only
 api.post('/columns/:id/archive-cards', (req, res) => {
   if (!db.prepare('SELECT 1 FROM columns WHERE id = ?').get(req.params.id)) return notFound(res);
-  const r = db.prepare('UPDATE cards SET archived_at = unixepoch() WHERE column_id = ? AND archived_at IS NULL').run(req.params.id);
+  const onlyDone = req.body?.only_done === true ? ' AND done_at IS NOT NULL' : '';
+  const r = db.prepare(`UPDATE cards SET archived_at = unixepoch() WHERE column_id = ? AND archived_at IS NULL${onlyDone}`).run(req.params.id);
+  res.json({ count: Number(r.changes) });
+});
+
+// All completed cards of a board
+api.post('/boards/:id/archive-done', (req, res) => {
+  if (!db.prepare('SELECT 1 FROM boards WHERE id = ?').get(req.params.id)) return notFound(res);
+  const r = db.prepare(`
+    UPDATE cards SET archived_at = unixepoch()
+    WHERE column_id IN (SELECT id FROM columns WHERE board_id = ?) AND archived_at IS NULL AND done_at IS NOT NULL
+  `).run(req.params.id);
   res.json({ count: Number(r.changes) });
 });
 
